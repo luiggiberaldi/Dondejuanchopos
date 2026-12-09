@@ -263,8 +263,8 @@ BEGIN
         RAISE EXCEPTION 'POS_SYNC_DATA_OBJECT_REQUIRED';
     END IF;
 
-    -- Mantener tope de 8MB alineado con REMOTE_BACKUP_MAX_BYTES y el compactador proactivo
-    IF octet_length(p_data::text) > 8388608 THEN
+    -- Techo de emergencia ampliado a 16 MB (alineado con REMOTE_BACKUP_MAX_BYTES y el compactador proactivo)
+    IF octet_length(p_data::text) > 16777216 THEN
         RAISE EXCEPTION 'POS_SYNC_DOCUMENT_TOO_LARGE';
     END IF;
 
@@ -390,7 +390,7 @@ BEGIN
         RAISE EXCEPTION 'REMOTE_BACKUP_PAYLOAD_REQUIRED';
     END IF;
 
-    IF octet_length(p_backup_data::text) > 8388608 THEN
+    IF octet_length(p_backup_data::text) > 16777216 THEN
         RAISE EXCEPTION 'REMOTE_BACKUP_TOO_LARGE';
     END IF;
 

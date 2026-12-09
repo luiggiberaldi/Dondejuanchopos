@@ -17,6 +17,7 @@ const cloudClient = {
 
 import {
     REMOTE_AUDIT_DOC_IDS,
+    REMOTE_BACKUP_MAX_BYTES,
     REMOTE_KARDEX_DOC_IDS,
     buildLocalRemoteBackup,
     buildRemoteBackup,
@@ -26,6 +27,8 @@ import {
     fetchRemoteFullBackup,
     fetchRemoteInventoryAudit,
     fetchRemoteKardex,
+    packRemoteFullBackupForCloud,
+    unpackRemoteFullBackup,
 } from '../src/services/remoteAuditService';
 
 function configureQuery({ data = [], error = null } = {}) {
@@ -257,6 +260,47 @@ describe('remoteAuditService — backup v2 en memoria', () => {
             'bodega_inventory_operations_v1',
             'bodega_sales_mirror_v1',
         ]);
+    });
+
+    it('BACKUP-000C: empaqueta con compresión y desempaqueta transparentemente en fetchRemoteFullBackup (límite 16 MB)', async () => {
+        expect(REMOTE_BACKUP_MAX_BYTES).toBe(16 * 1024 * 1024);
+
+        const backup = buildLocalRemoteBackup(
+            pairedDeviceId,
+            'request-comp-1',
+            {
+                bodega_products_v1: [{ id: 'p1', name: 'Harina' }],
+                bodega_sales_v1: Array.from({ length: 50 }, (_, i) => ({ id: `s-${i}`, totalUsd: 10 })),
+                bodega_kardex_v1: [],
+                bodega_kardex_snapshots_v1: [],
+                bodega_inventory_operations_v1: [],
+                bodega_sales_mirror_v1: [],
+            },
+            { business_name: 'Bodega Prueba' },
+            '2026-12-08T20:00:00.000Z',
+            null,
+            null,
+            { skipSizeLimit: true },
+        );
+
+        const packed = await packRemoteFullBackupForCloud(backup);
+        expect(packed.metadata.requestId).toBe('request-comp-1');
+
+        const unpacked = await unpackRemoteFullBackup(packed);
+        expect(unpacked.metadata.requestId).toBe('request-comp-1');
+        expect(unpacked.data.idb.bodega_products_v1).toEqual([{ id: 'p1', name: 'Harina' }]);
+        expect(unpacked.data.idb.bodega_sales_v1).toHaveLength(50);
+
+        configureQuery({
+            data: [{
+                backup_data: packed,
+                updated_at: '2026-12-08T20:00:01.000Z',
+            }],
+        });
+        const fetched = await fetchRemoteFullBackup(pairedDeviceId, cloudClient);
+        expect(fetched.success).toBe(true);
+        expect(fetched.backup.metadata.requestId).toBe('request-comp-1');
+        expect(fetched.backup.data.idb.bodega_sales_v1).toHaveLength(50);
     });
 });
 

@@ -103,3 +103,57 @@ it('lastOperationId se preserva desde durable aunque la memoria sea más nueva (
     expect(written.priceUsd).toBe(3.8);
     expect(written.lastOperationId).toBe('cmd-2');
 });
+
+it('producto legado sin updatedAt en memoria NO revierte un edit remoto con updatedAt (caso Doritos Pequeño)', async () => {
+    const LEGACY = { id: 'p58', name: 'Doritos Pequeño', stock: 0, priceUsd: 1.7, priceUsdt: 1.7 };
+    const REMOTE_EDITED = {
+        ...LEGACY,
+        name: 'Doritos flamengo Pequeño 42 gr',
+        priceUsd: 1.700413,
+        priceUsdt: 1.700413,
+        updatedAt: '2026-12-08T19:43:45.199Z',
+        updatedByRole: 'SUPERVISOR',
+        lastOperationId: 'a35e4e78',
+    };
+    durable = [structuredClone(LEGACY)];
+    await mount();
+
+    durable = [structuredClone(REMOTE_EDITED)];
+    await act(async () => { m.context.setProducts([structuredClone(LEGACY)]); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(1100); });
+
+    const written = lastProductsWrite()[0];
+    expect(written.name).toBe('Doritos flamengo Pequeño 42 gr');
+    expect(written.priceUsd).toBe(1.700413);
+    expect(written.updatedAt).toBe('2026-12-08T19:43:45.199Z');
+    expect(written.lastOperationId).toBe('a35e4e78');
+});
+
+it('autoguardado con clausura stale NO borra un producto recién agregado remotamente, pero SÍ respeta borrados locales', async () => {
+    const EXISTING = { ...structuredClone(STALE), id: 'p1', name: 'Zulia' };
+    const SECOND = { ...structuredClone(STALE), id: 'p2', name: 'Polar' };
+    const REMOTE_ADDED = {
+        id: 'belvita-1',
+        name: 'Galleta belvita hony',
+        stock: 18,
+        priceUsd: 0.688028,
+        createdAt: '2026-12-08T19:27:27.000Z',
+        updatedAt: '2026-12-08T19:27:27.000Z',
+        createdBy: 'SUPERVISOR_REMOTO',
+        lastOperationId: 'cmd-add-belvita',
+    };
+
+    durable = [structuredClone(EXISTING), structuredClone(SECOND)];
+    await mount();
+
+    // Un comando remoto `add` inserta `belvita-1` en IndexedDB mientras la PC borra `p2` localmente.
+    durable = [structuredClone(EXISTING), structuredClone(SECOND), structuredClone(REMOTE_ADDED)];
+    await act(async () => { m.context.setProducts([structuredClone(EXISTING)]); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(1100); });
+
+    const written = lastProductsWrite();
+    const ids = written.map(p => p.id);
+    expect(ids).toContain('p1');
+    expect(ids).toContain('belvita-1'); // Preservado (nunca estuvo en memoria React)
+    expect(ids).not.toContain('p2');    // Borrado local respetado (sí estuvo en memoria React)
+});

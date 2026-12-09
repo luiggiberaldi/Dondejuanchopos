@@ -294,7 +294,7 @@ export function useSupervisorCommands(deviceId) {
                 try {
                     const { storageService } = await import('../utils/storageService');
                     const { withLock } = await import('../utils/withLock');
-                    const { buildLocalRemoteBackup } = await import('../services/remoteAuditService');
+                    const { buildLocalRemoteBackup, packRemoteFullBackupForCloud } = await import('../services/remoteAuditService');
                     const backup = await withLock('pos_write_lock', async () => {
                         const idbData = {};
                         for (const key of IDB_KEYS) {
@@ -310,12 +310,23 @@ export function useSupervisorCommands(deviceId) {
                         }
 
                         const { getInstanceId, hasServiceWorker } = await import('../utils/instanceFingerprint');
-                        return buildLocalRemoteBackup(deviceId, command.id, idbData, lsData, undefined, getInstanceId(), hasServiceWorker());
+                        return buildLocalRemoteBackup(
+                            deviceId,
+                            command.id,
+                            idbData,
+                            lsData,
+                            undefined,
+                            getInstanceId(),
+                            hasServiceWorker(),
+                            { skipSizeLimit: true },
+                        );
                     });
+                    // Comprimir fuera del pos_write_lock para no bloquear ventas mientras se comprime.
+                    const packedBackup = await packRemoteFullBackupForCloud(backup);
                     const { error } = await supabaseCloud.rpc('write_paired_cloud_backup', {
                         p_device_id: deviceId,
                         p_request_id: command.id,
-                        p_backup_data: backup,
+                        p_backup_data: packedBackup,
                     });
                     if (error) throw error;
 

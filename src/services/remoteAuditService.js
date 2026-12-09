@@ -1,14 +1,16 @@
 import { supabaseCloud } from '../config/supabaseCloud';
 import { IDB_KEYS, LS_KEYS } from '../config/backupKeys';
+import { compressString, decompressString, isCompressionSupported } from '../utils/compression';
 
 export const REMOTE_BACKUP_EXCLUDED_KEYS = Object.freeze([
     'premium_token',
 ]);
 
 // El backup completo viaja por un RPC dedicado y no por sync_documents.
-// Este límite evita que una solicitud de Supervisor pueda generar una respuesta
-// JSONB descontrolada, pero permite los históricos reales de ventas/Kardex.
-export const REMOTE_BACKUP_MAX_BYTES = 8 * 1024 * 1024;
+// Alineado con el techo de 16 MB del servidor (`write_paired_cloud_backup` y
+// `write_paired_sync_document`); además `packRemoteFullBackupForCloud` lo comprime
+// con Gzip antes de subir para soportar históricos reales de ventas/Kardex.
+export const REMOTE_BACKUP_MAX_BYTES = 16 * 1024 * 1024;
 
 export const REMOTE_KARDEX_DOC_IDS = Object.freeze([
     'bodega_products_v1',
@@ -307,10 +309,13 @@ export async function fetchRemoteFullBackup(
         }
 
         const row = Array.isArray(data) ? data[0] : data;
+        const backup = row?.backup_data
+            ? await unpackRemoteFullBackup(row.backup_data)
+            : null;
         return {
             success: true,
             deviceId,
-            backup: row?.backup_data || null,
+            backup,
             updatedAt: row?.updated_at || null,
         };
     } catch (error) {
@@ -341,6 +346,7 @@ export function buildLocalRemoteBackup(
     generatedAt = new Date().toISOString(),
     instanceId = null,
     hasSW = null,
+    { skipSizeLimit = false } = {},
 ) {
     if (typeof deviceId !== 'string' || deviceId.trim() === '') {
         throw new Error('El device_id de origen es requerido para el backup.');
@@ -387,12 +393,59 @@ export function buildLocalRemoteBackup(
         },
     };
 
-    const sizeBytes = JSON.stringify(backup).length;
+    if (!skipSizeLimit) {
+        const sizeBytes = JSON.stringify(backup).length;
+        if (sizeBytes > REMOTE_BACKUP_MAX_BYTES) {
+            throw new Error(`El backup completo supera el límite de ${REMOTE_BACKUP_MAX_BYTES} bytes.`);
+        }
+    }
+
+    return backup;
+}
+
+/**
+ * Empaqueta el backup completo para viajar a `cloud_backups` vía `write_paired_cloud_backup`.
+ * Comprime con Gzip (Base64) cuando el navegador soporta CompressionStream, reduciendo
+ * ~80–85% el tamaño del JSON sin omitir ninguna clave crítica de reconciliación.
+ */
+export async function packRemoteFullBackupForCloud(backup) {
+    let payloadToUpload = backup;
+    if (isCompressionSupported()) {
+        try {
+            const compressedData = await compressString(JSON.stringify(backup));
+            payloadToUpload = {
+                compressed: true,
+                version: backup.version || '2.1',
+                timestamp: backup.timestamp,
+                appName: backup.appName,
+                source: backup.source,
+                sourceDeviceId: backup.sourceDeviceId,
+                metadata: backup.metadata,
+                data: compressedData,
+            };
+        } catch (err) {
+            console.warn('[remoteAuditService] Error al comprimir backup remoto; se intentará sin compresión:', err);
+        }
+    }
+
+    const sizeBytes = JSON.stringify(payloadToUpload).length;
     if (sizeBytes > REMOTE_BACKUP_MAX_BYTES) {
         throw new Error(`El backup completo supera el límite de ${REMOTE_BACKUP_MAX_BYTES} bytes.`);
     }
 
-    return backup;
+    return payloadToUpload;
+}
+
+/**
+ * Desempaqueta un snapshot leído de `cloud_backups` (comprimido o JSON plano).
+ */
+export async function unpackRemoteFullBackup(rawBackup) {
+    if (!rawBackup || typeof rawBackup !== 'object') return rawBackup;
+    if (rawBackup.compressed === true && typeof rawBackup.data === 'string') {
+        const rawJson = await decompressString(rawBackup.data);
+        return JSON.parse(rawJson);
+    }
+    return rawBackup;
 }
 
 /**

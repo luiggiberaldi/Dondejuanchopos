@@ -123,6 +123,10 @@ export function ProductProvider({ children, rates }) {
     const savingRef = useRef(false);
     const pendingStorageRefreshRef = useRef(false);
     const hasMountedRef = useRef(false);
+    // IDs observados por el estado React: distingue un borrado local deliberado
+    // de un producto recién creado en IndexedDB (ej. `add` remoto del Supervisor)
+    // que la clausura del autoguardado todavía no conoce.
+    const knownProductIdsRef = useRef(new Set());
     const rawProductsRef = useRef(rawProducts);
     useEffect(() => {
         rawProductsRef.current = rawProducts;
@@ -349,7 +353,17 @@ export function ProductProvider({ children, rates }) {
 
         if (!hasMountedRef.current) {
             hasMountedRef.current = true;
+            knownProductIdsRef.current = new Set(products.map(p => p?.id).filter(Boolean));
             return;
+        }
+
+        // Capturar qué IDs conocía React al agendar este guardado antes de sumar los actuales.
+        const knownIdsAtSchedule = new Set(knownProductIdsRef.current);
+        for (const p of products) {
+            if (p?.id) {
+                knownProductIdsRef.current.add(p.id);
+                knownIdsAtSchedule.add(p.id);
+            }
         }
 
         // Setear el guard ANTES de agendar el timeout (HOOK-018).
@@ -363,8 +377,9 @@ export function ProductProvider({ children, rates }) {
             savePromises.push(withLock('pos_write_lock', async () => {
                 if (products.length > 0) {
                     const durableProducts = await storageService.getItem('bodega_products_v1', []);
-                    const durableById = new Map((Array.isArray(durableProducts) ? durableProducts : [])
-                        .map(product => [product.id, product]));
+                    const durableList = Array.isArray(durableProducts) ? durableProducts : [];
+                    const durableById = new Map(durableList.map(product => [product.id, product]));
+                    const memoryIds = new Set(products.map(p => p?.id).filter(Boolean));
                     const stockTraceFields = [
                         'stock',
                         'lastStockOperationId',
@@ -382,18 +397,15 @@ export function ProductProvider({ children, rates }) {
                     const productsForSave = products.map(product => {
                         const durable = durableById.get(product.id);
                         if (!durable) return product;
-                        // FIX B (Causa #2, CASO-SYNC 23-10-2026): merge durable-first.
-                        // Si la fila durable fue editada DESPUÉS que la clausura de este
-                        // autoguardado (debounce 1s + contención de pos_write_lock =
-                        // clausuras que escriben tarde), la fila durable manda completa:
-                        // precios, updatedAt, updatedBy* y atributos viejos de la memoria
-                        // no pueden revertir el heal del comando del supervisor. Solo aplica
-                        // con updatedAt estrictamente mayor: una edición local en memoria
-                        // más reciente sigue ganando.
+                        // FIX B (Causa #2, CASO-SYNC 23-10-2026 + auditoría 08-12-2026):
+                        // merge durable-first. Si la fila durable tiene updatedAt y la
+                        // memoria no tenía updatedAt (productos legados como Doritos Pequeño)
+                        // o tiene un updatedAt estrictamente menor, durable manda completa:
+                        // una clausura vieja jamás puede revertir una edición remota aplicada.
                         const durableTime = Date.parse(durable.updatedAt);
                         const memoryTime = Date.parse(product.updatedAt);
                         const durableIsNewer = Number.isFinite(durableTime)
-                            && Number.isFinite(memoryTime) && durableTime > memoryTime;
+                            && (!Number.isFinite(memoryTime) || durableTime > memoryTime);
                         const merged = durableIsNewer ? { ...product, ...durable } : { ...product };
                         for (const field of stockTraceFields) {
                             if (Object.prototype.hasOwnProperty.call(durable, field)) merged[field] = durable[field];
@@ -401,6 +413,14 @@ export function ProductProvider({ children, rates }) {
                         }
                         return merged;
                     });
+                    // Preservar productos insertados concurrentemente en IndexedDB (ej.
+                    // `add` remoto del Supervisor) que esta clausura nunca conoció; los
+                    // borrados locales sí estaban en `knownIdsAtSchedule` y se respetan.
+                    for (const durable of durableList) {
+                        if (durable?.id && !memoryIds.has(durable.id) && !knownIdsAtSchedule.has(durable.id)) {
+                            productsForSave.push(durable);
+                        }
+                    }
                     await storageService.setItem('bodega_products_v1', productsForSave);
                 } else {
                     await storageService.removeItem('bodega_products_v1');
