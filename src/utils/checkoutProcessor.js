@@ -579,14 +579,17 @@ export async function processSaleTransaction({
         const updatedSales = [saleForResult, ...existingSales.filter(item => item.id !== saleForResult.id)];
         await storageService.setItem(SALES_KEY, updatedSales);
 
-        try {
-            const MIRROR_KEY = 'bodega_sales_mirror_v1';
-            const mirrorSales = await storageService.getItem(MIRROR_KEY, []) || [];
-            const updatedMirror = [saleForResult, ...mirrorSales.filter(item => item.id !== saleForResult.id)];
-            await storageService.setItem(MIRROR_KEY, updatedMirror);
-        } catch (mirrorErr) {
-            console.warn('[checkoutProcessor] Error al actualizar composición aplicada en espejo:', mirrorErr);
-        }
+        // PERF: actualizar espejo de ventas en segundo plano tras confirmar el commit
+        // atómico de SALES_KEY. Evita duplicar ~5 MB dentro de la transacción de cobro.
+        storageService.afterCommit(() => {
+            setTimeout(() => {
+                import('./storageService').then(({ storageService: rootStorage }) => (
+                    rootStorage.setItem('bodega_sales_mirror_v1', updatedSales, { skipCloudSync: true })
+                )).catch((mirrorErr) => {
+                    console.warn('[checkoutProcessor] Error al actualizar composición aplicada en espejo:', mirrorErr);
+                });
+            }, 0);
+        });
 
         // Sellar estado COMPLETED en WAL Journal (escritura única atómica)
         try {
