@@ -41,7 +41,12 @@ import { fetchCloudSalesReference, resolveMonitorDeviceId } from './salesPushMer
 
 const CLAIM_ACTION = 'sale_number_claim';
 const CLAIM_MAX_AGE_MS = 24 * 60 * 60 * 1000; // los reclamos coordinan por 24h
-const ALLOC_TIMEOUT_MS = 4000;                // presupuesto total de la asignación
+// Presupuesto TOTAL (no por paso) para toda la asignación cloud.
+// Antes se aplicaban 4000ms a cada una de las 4-5 llamadas secuenciales (hasta 20s
+// congelado en "Procesando..." cuando el WiFi/datos parpadeaba). Con un deadline
+// compartido de 2.5s, el camino sano (~1-1.4s) pasa normal y una red lenta cae
+// rápido al número local provisional sin trancar la fila de caja.
+const ALLOC_TIMEOUT_MS = 2500;
 // FASE 2: la caché de monitor ya NO se duplica aquí. Se consume la única
 // implementación (salesPushMerge.resolveMonitorDeviceId), que cachea bajo la
 // clave CON sufijo `dj_cloud_merge_monitor_id_${deviceId}`. La copia local
@@ -104,10 +109,16 @@ export function withProvisionalMark(sale, note) {
 }
 
 function withTimeout(promise, ms) {
+    if (ms <= 0) return Promise.reject(new Error('alloc-timeout'));
+    let timer = null;
     return Promise.race([
-        promise,
-        new Promise((_, rej) => setTimeout(() => rej(new Error('alloc-timeout')), ms)),
-    ]);
+        Promise.resolve(promise),
+        new Promise((_, rej) => {
+            timer = setTimeout(() => rej(new Error('alloc-timeout')), ms);
+        }),
+    ]).finally(() => {
+        if (timer !== null) clearTimeout(timer);
+    });
 }
 
 function getInstanceIdSafe() {
@@ -138,21 +149,23 @@ function newCallUuid() {
  * @param {string} [opts.now]        - timestamp inyectable (tests).
  * @returns {Promise<{saleNumber:number, provisional:boolean, source:'cloud'|'fallback', note?:string}>}
  */
-export async function allocateSaleNumber(deviceId, { localSales = null, client = supabaseCloud, now = new Date().toISOString() } = {}) {
+export async function allocateSaleNumber(deviceId, { localSales = null, client = supabaseCloud, now = new Date().toISOString(), timeoutMs = ALLOC_TIMEOUT_MS } = {}) {
     const localMax = maxSaleNumberOf(localSales);
+    const deadline = Date.now() + (Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : ALLOC_TIMEOUT_MS);
+    const withBudget = (promise) => withTimeout(promise, deadline - Date.now());
     try {
         if (!client || !deviceId) throw new Error('alloc-sin-cliente');
 
         // ── Capa 1: línea base liviana vía get_sales_max_number (~119 bytes) ──
-        // Evita descargar 5.3 MB de Doc 60 en cada venta (~1 GB/día de egress).
+        // Evita descargar 5+ MB de Doc 60 en cada venta (~1 GB/día de egress).
         // Si el RPC no existe o no devuelve datos válidos, cae limpiamente a
-        // fetchCloudSalesReference (TTL 15s) sin romper compatibilidad ni tests.
+        // fetchCloudSalesReference (TTL 15s). Si falla por timeout de red, aborta
+        // directo a fallback local en lugar de esperar otro timeout descargando Doc 60.
         let cloudMax = null;
         if (typeof client.rpc === 'function') {
             try {
-                const maxRes = await withTimeout(
+                const maxRes = await withBudget(
                     client.rpc('get_sales_max_number', { p_device_id: deviceId }),
-                    ALLOC_TIMEOUT_MS,
                 );
                 if (
                     !maxRes?.error
@@ -162,15 +175,17 @@ export async function allocateSaleNumber(deviceId, { localSales = null, client =
                 ) {
                     cloudMax = Number(maxRes.data.max_sale_number);
                 }
-            } catch {
-                // Fallback transparente a fetchCloudSalesReference
+            } catch (rpcErr) {
+                if (rpcErr?.message === 'alloc-timeout' || deadline - Date.now() <= 0) {
+                    throw rpcErr;
+                }
+                // Fallback transparente a fetchCloudSalesReference (solo si el RPC no está disponible)
             }
         }
 
         if (cloudMax === null) {
-            const cloudRef = await withTimeout(
+            const cloudRef = await withBudget(
                 fetchCloudSalesReference(deviceId, client),
-                ALLOC_TIMEOUT_MS,
             );
             if (!Array.isArray(cloudRef) || cloudRef.length === 0) throw new Error('alloc-sin-referencia-cloud');
             cloudMax = maxSaleNumberOf(cloudRef);
@@ -181,7 +196,7 @@ export async function allocateSaleNumber(deviceId, { localSales = null, client =
         const candidate = Math.max(cloudMax, localMax) + 1;
 
         // ── Capa 2: reclamo atómico ──
-        const monitor = await resolveMonitorDeviceId(deviceId, client);
+        const monitor = await withBudget(resolveMonitorDeviceId(deviceId, client));
         if (!monitor) throw new Error('alloc-sin-monitor');
         // claimKey ÚNICO por llamada: dos allocations en el mismo milisegondo (doble
         // submit, ráfaga) con la misma instancia NO deben colapsar en el Map de
@@ -194,7 +209,7 @@ export async function allocateSaleNumber(deviceId, { localSales = null, client =
             instanceId: getInstanceIdSafe(),
             requestedAt: now,
         };
-        const ins = await withTimeout(
+        const ins = await withBudget(
             client.from('supervisor_commands').insert({
                 primary_device_id: deviceId,
                 monitor_device_id: monitor,
@@ -207,10 +222,9 @@ export async function allocateSaleNumber(deviceId, { localSales = null, client =
                 status: 'pending',
                 payload: claimPayload,
             }),
-            ALLOC_TIMEOUT_MS,
         );
         if (ins.error) throw new Error('alloc-claim-falló: ' + ins.error.message);
-        const sel1 = await withTimeout(
+        const sel1 = await withBudget(
             client.from('supervisor_commands')
                 // FIX «31/12/1969» (CASO-SYNC 23-10-2026): sellar applied_at en la
                 // autoconfirmación del reclamo. Antes quedaba NULL y el historial del
@@ -218,7 +232,6 @@ export async function allocateSaleNumber(deviceId, { localSales = null, client =
                 .update({ status: 'applied', applied_at: new Date().toISOString() })
                 .contains('payload', { claimKey })
                 .eq('status', 'pending'),
-            ALLOC_TIMEOUT_MS,
         );
         if (sel1.error) throw new Error('alloc-confirm-falló: ' + sel1.error.message);
 
@@ -229,7 +242,7 @@ export async function allocateSaleNumber(deviceId, { localSales = null, client =
         const nowMs = new Date(now).getTime();
         const baseMs = Number.isFinite(nowMs) ? nowMs : Date.now();
         const cutoff = new Date(baseMs - CLAIM_MAX_AGE_MS).toISOString();
-        const sel = await withTimeout(
+        const sel = await withBudget(
             client.from('supervisor_commands')
                 .select('payload,created_at')
                 .eq('primary_device_id', deviceId)
@@ -239,7 +252,6 @@ export async function allocateSaleNumber(deviceId, { localSales = null, client =
                 .gte('created_at', cutoff)
                 .order('created_at', { ascending: false })
                 .limit(200),
-            ALLOC_TIMEOUT_MS,
         );
         if (sel.error) throw new Error('alloc-relectura-falló: ' + sel.error.message);
 

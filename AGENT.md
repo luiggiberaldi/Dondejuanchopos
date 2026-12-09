@@ -723,3 +723,17 @@ ESLint: 0 errores bloqueantes
 - Curación temporal aplicada en IndexedDB de la laptop.
 - Solución definitiva: auto-normalización de `-0` a `0` en `localStore.js`, `dinero.js` y `checkoutProcessor.js`.
 - Ver especificación completa en [`PLAN_FIXES_NORMALIZACION_VALORES_TRANSACCIONALES_2026-10-17.md`](./PLAN_FIXES_NORMALIZACION_VALORES_TRANSACCIONALES_2026-10-17.md).
+
+---
+
+## 20. Optimización de Latencia en Cobro (`Procesando…`) (2026-12-08)
+
+### En resumen
+- **Problema:** Al cobrar en caja, algunas ventas se quedaban congeladas en `Procesando…` (4–16 s) por múltiples timeouts secuenciales de red al asignar `saleNumber` y picos de clonación/escritura local en IndexedDB.
+- **Diagnóstico verificado en producción (`PDA-V2-ED46F23C375734BF8DF4CC7DC4A4D39F`):** `get_sales_max_number` activo en Supabase (`200 OK`, ~670 ms, 2.490 registros en Doc 60, última venta `#2190`); consulta de reclamos en `supervisor_commands` (~270 ms, 1.345 filas históricas).
+- **Cambios aplicados:**
+  1. `src/utils/saleNumberAllocator.js`: presupuesto compartido total (`ALLOC_TIMEOUT_MS = 2500` ms) para toda la asignación cloud en lugar de 4 s por cada paso, timeout también en `resolveMonitorDeviceId`, limpieza de timers y salto directo a fallback provisional si `get_sales_max_number` vence por timeout (evita intentar descargar Doc 60 entero tras un corte de red).
+  2. `src/services/inventoryOperationService.js`: dentro de `localStore.transaction` (`transactional === true`) se omiten la doble clonación + doble `JSON.stringify` multi-MB de `persistAndVerifyStore` y el staging intermedio redundante de `OPERATION_PENDING`; `auditAfterCommit` pasa a fire-and-forget.
+  3. `src/utils/storageService.js`: dentro de transacciones atómicas, las copias sombra periódicas (cada 15/30 min) se difieren en segundo plano vía `afterCommit` + `setTimeout`, manteniendo intacto el comportamiento síncrono fuera de transacción y el blindaje ante abortos.
+  4. `src/utils/checkoutProcessor.js`: `auditAfterCommit` no bloquea el cierre del modal, solo se relee `bodega_products_v1` si existen ítems de consumo diferido y `bodega_sales_journal_v1` se escribe una sola vez ya sellado como `COMPLETED`.
+- **Verificación:** 91/91 tests enfocados en verde (`saleNumberAllocator`, `saleNumberAllocatorWiring`, `perfV121`, `inventoryOperation`, `localTransaction`, `storageGuard`, `checkoutQuotaResolution`, `checkoutTelemetry`), ESLint 0 errores y `bun run build` correcto.

@@ -344,3 +344,72 @@ describe('allocateSaleNumber — integración con caché TTL del Doc 60 (PERF)',
         expect(fetchCloudSalesReference.mock.calls.every(([id, c]) => id === 'DEV-1' && (c === clientA || c === clientB))).toBe(true);
     });
 });
+
+describe('allocateSaleNumber — presupuesto único anti-congelamiento (PERF)', () => {
+    test('timeout en get_sales_max_number cae directo a fallback sin intentar descargar Doc 60', async () => {
+        const neverResolvingClient = {
+            rpc: vi.fn(() => new Promise(() => {})),
+            from: vi.fn(),
+        };
+        fetchCloudSalesReference.mockResolvedValue([venta(900)]);
+
+        const t0 = Date.now();
+        const res = await allocateSaleNumber('DEV-1', {
+            localSales: [venta(829)],
+            client: neverResolvingClient,
+            timeoutMs: 60,
+        });
+        const elapsed = Date.now() - t0;
+
+        expect(res.provisional).toBe(true);
+        expect(res.source).toBe('fallback');
+        expect(res.saleNumber).toBe(830);
+        expect(fetchCloudSalesReference).not.toHaveBeenCalled();
+        expect(elapsed).toBeLessThan(250);
+    });
+
+    test('presupuesto compartido corta si la suma de pasos excede timeoutMs', async () => {
+        const slowClient = {
+            rpc: vi.fn(async () => {
+                await new Promise((r) => setTimeout(r, 45));
+                return { data: { success: true, max_sale_number: 829, total_records: 10 }, error: null };
+            }),
+            from: vi.fn(() => ({
+                insert: () => new Promise((r) => setTimeout(() => r({ error: null }), 45)),
+                update: () => ({
+                    contains: () => ({
+                        eq: () => new Promise((r) => setTimeout(() => r({ error: null }), 45)),
+                    }),
+                }),
+                select: () => ({
+                    eq: () => ({
+                        eq: () => ({
+                            in: () => ({
+                                contains: () => ({
+                                    gte: () => ({
+                                        order: () => ({
+                                            limit: () => new Promise((r) => setTimeout(() => r({ data: [], error: null }), 45)),
+                                        }),
+                                    }),
+                                }),
+                            }),
+                        }),
+                    }),
+                }),
+            })),
+        };
+
+        const t0 = Date.now();
+        const res = await allocateSaleNumber('DEV-1', {
+            localSales: [venta(829)],
+            client: slowClient,
+            timeoutMs: 70,
+        });
+        const elapsed = Date.now() - t0;
+
+        expect(res.provisional).toBe(true);
+        expect(res.source).toBe('fallback');
+        expect(res.saleNumber).toBe(830);
+        expect(elapsed).toBeLessThan(250);
+    });
+});

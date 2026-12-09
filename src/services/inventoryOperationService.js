@@ -42,8 +42,14 @@ function clone(value) {
 // IndexedDB normalmente confirma la escritura al resolver setItem, pero el
 // storage de contingencia puede absorber un error. Verificar la lectura local
 // deja la operación en outbox en vez de anunciar un stock aplicado a medias.
+// Dentro de una transacción atómica (`storageService.transactional === true`),
+// `setItem` ya valida/clona en `staged` y el commit verifica el puntero durable;
+// releer `staged` y ejecutar doble `JSON.stringify` de varios MB solo quema CPU.
 async function persistAndVerifyStore(key, value, storageService) {
     await storageService.setItem(key, value);
+    if (storageService?.transactional === true) {
+        return value;
+    }
     const persisted = await storageService.getItem(key, null);
     if (JSON.stringify(persisted) !== JSON.stringify(value)) {
         const error = new Error(`Persistencia no verificada para ${key}`);
@@ -356,7 +362,7 @@ function getOperationResult(operation, transitions, movements, pending = false, 
 export async function applyInventoryOperationUnlocked(rawOperation, io = storageService) {
     const persistAndVerify = (key, value) => persistAndVerifyStore(key, value, io);
     const afterCommit = effect => io.afterCommit ? io.afterCommit(effect) : effect();
-    const auditAfterCommit = (...args) => afterCommit(() => logEvent(...args));
+    const auditAfterCommit = (...args) => afterCommit(() => { void logEvent(...args); });
     let operation;
     try {
         operation = normalizeOperation(rawOperation);
@@ -401,14 +407,18 @@ export async function applyInventoryOperationUnlocked(rawOperation, io = storage
         const pending = previous || operationRecord(operation, transitions, OPERATION_PENDING);
         if (!previous) {
             operations = [...operations, pending];
-            await persistAndVerify(INVENTORY_OPERATIONS_KEY, operations);
+            if (!io.transactional) {
+                await persistAndVerify(INVENTORY_OPERATIONS_KEY, operations);
+            }
         } else if (previous.status !== OPERATION_PENDING) {
             operations = updateOperationRecord(operations, operation.operationId, {
                 status: OPERATION_PENDING,
                 error: null,
                 transitions
             });
-            await persistAndVerify(INVENTORY_OPERATIONS_KEY, operations);
+            if (!io.transactional) {
+                await persistAndVerify(INVENTORY_OPERATIONS_KEY, operations);
+            }
         }
 
         const updatedProducts = applyTransitionsToProducts(products, transitions, operation);

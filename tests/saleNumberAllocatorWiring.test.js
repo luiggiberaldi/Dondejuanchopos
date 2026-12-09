@@ -66,7 +66,8 @@ describe('saleNumberAllocator — invariantes de seguridad', () => {
         expect(ALLOCATOR).toContain('const fallback = localMax + 1;');
     });
     test('presupuesto de tiempo acotado (no bloquea el checkout sin nube)', () => {
-        expect(ALLOCATOR).toContain('ALLOC_TIMEOUT_MS = 4000');
+        expect(ALLOCATOR).toContain('ALLOC_TIMEOUT_MS = 2500');
+        expect(ALLOCATOR).toContain('const deadline = Date.now() +');
     });
     test('el hook NUNCA procesa sale_number_claim como comando (enrutamiento excluido)', () => {
         expect(HOOK).toContain("command.payload?.action !== 'sale_number_claim'");

@@ -390,7 +390,9 @@ export async function processSaleTransaction({
             })();
         return storageService.transaction(async (storageService) => {
             checkoutTxBegin();
-        const auditAfterCommit = (...args) => storageService.afterCommit(() => logEvent(...args));
+        // Fire-and-forget tras el commit: `logEvent` tiene su propio lock y try/catch,
+        // así que no bloquea el cierre del modal esperando reescribir hasta 15.000 logs.
+        const auditAfterCommit = (...args) => storageService.afterCommit(() => { void logEvent(...args); });
         // PERF: sin releer SALES_KEY — se usa `existingSales` del lock (ver arriba).
         if (checkoutOperationId) {
             const duplicate = existingSales.find(s => s.checkoutOperationId === checkoutOperationId);
@@ -461,9 +463,11 @@ export async function processSaleTransaction({
         );
 
         // ── Crear Fichas de Consumo Activas para ítems con Consumo Diferido en Sitio ──
+        let hasDeferredItems = false;
         try {
             const deferredItems = cart.filter(i => i.isDeferredConsumption);
-            if (deferredItems.length > 0) {
+            hasDeferredItems = deferredItems.length > 0;
+            if (hasDeferredItems) {
                 const { createSessionFromSaleUnlocked } = await import('../services/consumptionSessionService');
                 for (const dItem of deferredItems) {
                     const session = await createSessionFromSaleUnlocked(finalPersistedSale, dItem, storageService);
@@ -478,9 +482,11 @@ export async function processSaleTransaction({
         // ── Deducir stock con precisión ──
         // La expansión se calculó dentro del mismo lock y quedó guardada en la
         // venta como inventoryDeductions para que la devolución sea idéntica.
-        // Una ficha diferida pudo haber descontado su entrega inicial antes de
-        // llegar aquí; volver a leer evita devolver un snapshot obsoleto al UI.
-        const productsAfterDeferred = await storageService.getItem(PRODUCTS_KEY, freshProducts) || freshProducts;
+        // Solo releer PRODUCTS_KEY si una ficha diferida pudo haber descontado
+        // su entrega inicial; en ventas normales evita una lectura/saneo redundante.
+        const productsAfterDeferred = hasDeferredItems
+            ? (await storageService.getItem(PRODUCTS_KEY, freshProducts) || freshProducts)
+            : freshProducts;
         let negativeStockUsed = false;
         const negativeItems = [];
         if (expanded.anomalies.length > 0) {
@@ -491,7 +497,11 @@ export async function processSaleTransaction({
             );
         }
 
-        // ── GUARDARRAÍL WAL: Write-Ahead Log de Venta antes de mutaciones de inventario ──
+        // ── GUARDARRAÍL WAL: preparar entrada del Journal en memoria ──
+        // Dentro de `storageService.transaction` todo se materializa atómicamente al
+        // hacer commit: escribir el Journal una sola vez ya sellado como COMPLETED
+        // ahorra 2 clonaciones profundas de 500 snapshots de venta por cada cobro.
+        let preparedJournal = null;
         try {
             const journal = await storageService.getItem(SALES_JOURNAL_KEY, []) || [];
             const journalEntry = {
@@ -507,10 +517,9 @@ export async function processSaleTransaction({
                 saleSnapshot: finalPersistedSale,
                 status: 'COMMITTED_INTENT'
             };
-            const updatedJournal = [journalEntry, ...journal.filter(j => j.saleId !== finalPersistedSale.id)].slice(0, 500);
-            await storageService.setItem(SALES_JOURNAL_KEY, updatedJournal);
+            preparedJournal = [journalEntry, ...journal.filter(j => j.saleId !== finalPersistedSale.id)].slice(0, 500);
         } catch (walErr) {
-            console.warn('[checkoutProcessor] Error al escribir en Sales WAL Journal:', walErr);
+            console.warn('[checkoutProcessor] Error al preparar Sales WAL Journal:', walErr);
         }
 
         const applyInventory = operation => applyInventoryOperationUnlocked(operation, storageService);
@@ -579,13 +588,15 @@ export async function processSaleTransaction({
             console.warn('[checkoutProcessor] Error al actualizar composición aplicada en espejo:', mirrorErr);
         }
 
-        // Sellar estado COMPLETED en WAL Journal
+        // Sellar estado COMPLETED en WAL Journal (escritura única atómica)
         try {
-            const journal = await storageService.getItem(SALES_JOURNAL_KEY, []) || [];
-            const entryIndex = journal.findIndex(j => j.saleId === finalPersistedSale.id);
-            if (entryIndex !== -1) {
-                journal[entryIndex] = { ...journal[entryIndex], status: 'COMPLETED', completedAt: new Date().toISOString() };
-                await storageService.setItem(SALES_JOURNAL_KEY, journal);
+            if (preparedJournal && preparedJournal.length > 0) {
+                preparedJournal[0] = {
+                    ...preparedJournal[0],
+                    status: 'COMPLETED',
+                    completedAt: new Date().toISOString(),
+                };
+                await storageService.setItem(SALES_JOURNAL_KEY, preparedJournal);
             }
         } catch (walCompleteErr) {
             console.warn('[checkoutProcessor] Error al marcar COMPLETED en Sales WAL Journal:', walCompleteErr);

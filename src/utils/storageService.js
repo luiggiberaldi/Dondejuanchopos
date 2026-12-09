@@ -71,6 +71,27 @@ function markShadowSaved(io, key) {
     else persist();
 }
 
+async function persistShadowSnapshot(io, shadowKey, tsKey, snapshot) {
+    // Dentro de una transacción de cobro, NO inflar el commit atómico con copias
+    // sombra de varios MB (duplicaba el peso en IndexedDB cada 15/30 min).
+    // Se programa en segundo plano tras confirmar la transacción; si la
+    // transacción se aborta, afterCommit nunca se ejecuta.
+    if (io.afterCommit) {
+        io.afterCommit(() => {
+            setTimeout(() => {
+                localStore.setItem(shadowKey, snapshot)
+                    .then(() => {
+                        try { localStorage.setItem(tsKey, new Date().toISOString()); } catch { /* best-effort */ }
+                    })
+                    .catch(err => console.warn(`[StorageGuard] Error diferido guardando ${shadowKey}:`, err));
+            }, 0);
+        });
+        return;
+    }
+    await io.setPrimaryItem(shadowKey, snapshot);
+    markShadowSaved(io, tsKey);
+}
+
 async function prepareWrite(key, value, io) {
     // Lecturas internas no encoladas: la guardia ya posee la cola de la clave.
     if (key === 'bodega_products_v1' && Array.isArray(value)) {
@@ -80,8 +101,7 @@ async function prepareWrite(key, value, io) {
                 const lastTs = Date.parse(localStorage.getItem('bodega_shadow_backup_ts') || '') || 0;
                 const shrinks = value.length < existing.length;
                 if (!shrinks && Date.now() - lastTs > 30 * 60 * 1000) {
-                    await io.setPrimaryItem('bodega_products_shadow_backup_v1', existing);
-                    markShadowSaved(io, 'bodega_shadow_backup_ts');
+                    await persistShadowSnapshot(io, 'bodega_products_shadow_backup_v1', 'bodega_shadow_backup_ts', existing);
                 }
                 const flagRaw = localStorage.getItem('confirm_bulk_delete_catalog_flag');
                 const flagTs = parseInt(localStorage.getItem('confirm_bulk_delete_catalog_ts') || '0', 10);
@@ -103,8 +123,7 @@ async function prepareWrite(key, value, io) {
             if (Array.isArray(existing) && existing.length > 0) {
                 const lastTs = Date.parse(localStorage.getItem('bodega_sales_shadow_backup_ts') || '') || 0;
                 if (value.length >= existing.length && Date.now() - lastTs > 15 * 60 * 1000) {
-                    await io.setPrimaryItem('bodega_sales_shadow_backup_v1', existing);
-                    markShadowSaved(io, 'bodega_sales_shadow_backup_ts');
+                    await persistShadowSnapshot(io, 'bodega_sales_shadow_backup_v1', 'bodega_sales_shadow_backup_ts', existing);
                 }
                 const existingCierres = existing.filter(s => s && s.tipo === 'REGISTRO_CIERRE').length;
                 const incomingCierres = value.filter(s => s && s.tipo === 'REGISTRO_CIERRE').length;
@@ -133,8 +152,7 @@ async function prepareWrite(key, value, io) {
                 const lastTs = Date.parse(localStorage.getItem('bodega_customers_shadow_backup_ts') || '') || 0;
                 const shrinks = value.length < existing.length;
                 if (!shrinks && Date.now() - lastTs > 30 * 60 * 1000) {
-                    await io.setPrimaryItem('bodega_customers_shadow_backup_v1', existing);
-                    markShadowSaved(io, 'bodega_customers_shadow_backup_ts');
+                    await persistShadowSnapshot(io, 'bodega_customers_shadow_backup_v1', 'bodega_customers_shadow_backup_ts', existing);
                 }
                 const allow = localStorage.getItem('confirm_customers_purge_flag') === 'true';
                 // Conteo de clientes, no redondeo de dinero.
