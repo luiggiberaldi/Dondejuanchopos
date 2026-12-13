@@ -129,7 +129,10 @@ export function groupSalesByCierreId(allSales, from = null, to = null) {
             const dateObj = new Date(c.cierreId);
 
             // Filtrar para métricas generales (stats) y flujo de caja (cashflow)
-            const salesForStats = c.sales.filter(s => s.tipo === 'VENTA' || s.tipo === 'VENTA_FIADA' || s.tipo === 'VENTA_CASHEA');
+            const salesForStats = c.sales.filter(s =>
+                s.status !== 'ANULADA' &&
+                (s.tipo === 'VENTA' || s.tipo === 'VENTA_FIADA' || s.tipo === 'VENTA_CASHEA')
+            );
             const salesForCashFlow = c.sales.filter(s => isCashFlowMovement(s));
 
             const totalUsd = sumR(salesForStats.map(s => s.totalUsd || 0));

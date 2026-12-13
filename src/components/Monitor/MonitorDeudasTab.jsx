@@ -3,7 +3,7 @@ import {
     BookOpen, Search, User, Phone, MessageCircle, ChevronDown, ChevronUp,
     CheckCircle2, Wallet, ArrowUpRight, ArrowDownRight, X, RotateCcw,
     ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, Users, Plus, CreditCard,
-    AlertTriangle, Loader2, Trash2
+    AlertTriangle, Loader2, Trash2, MoreVertical
 } from 'lucide-react';
 import { formatUsd, formatBs, formatCop } from '../../utils/calculatorUtils';
 import { supabaseCloud } from '../../config/supabaseCloud';
@@ -13,6 +13,12 @@ import SupervisorCustomerTransactionModal from './SupervisorCustomerTransactionM
 import { queueSupervisorCustomerTransaction } from '../../utils/supervisorCustomerCommandQueue';
 import { queueSupervisorCustomerMovementVoid } from '../../utils/supervisorCustomerMovementVoid';
 import { getCustomerMovementPaymentInfo } from '../../utils/monitorSaleFormat';
+import {
+    buildOptimisticCustomerOperation,
+    projectCustomerWithOptimisticOp,
+    reconcileOptimisticCustomerOps,
+    OPTIMISTIC_APPLIED_GRACE_MS,
+} from '../../utils/optimisticCustomerProjection';
 
 export default function MonitorDeudasTab({
     customers = [],
@@ -34,6 +40,7 @@ export default function MonitorDeudasTab({
     const [searchTerm, setSearchTerm] = useState('');
     const [filterType, setFilterType] = useState('all'); // 'all' | 'deuda' | 'favor' | 'aldia'
     const [expandedCustomerId, setExpandedCustomerId] = useState(null);
+    const [openMenuCustomerId, setOpenMenuCustomerId] = useState(null);
     const [selectedCustomerForHistory, setSelectedCustomerForHistory] = useState(null);
     const [resetModalCustomer, setResetModalCustomer] = useState(null);
     const [resetReason, setResetReason] = useState('');
@@ -46,17 +53,86 @@ export default function MonitorDeudasTab({
     const [voidReason, setVoidReason] = useState('');
     const [voidingMovementId, setVoidingMovementId] = useState(null);
     const [pendingMovementVoids, setPendingMovementVoids] = useState({});
+    const [pendingCustomerOps, setPendingCustomerOps] = useState({});
+    const notifiedOptimisticCommandsRef = useRef(new Set());
     const [isResetting, setIsResetting] = useState(false);
     const [isQueueingTransaction, setIsQueueingTransaction] = useState(false);
+
+    useEffect(() => {
+        if (!openMenuCustomerId) return undefined;
+        const onPointerDown = (event) => {
+            if (!event.target?.closest?.('[data-customer-actions-menu]')) {
+                setOpenMenuCustomerId(null);
+            }
+        };
+        const onKeyDown = (event) => {
+            if (event.key === 'Escape') setOpenMenuCustomerId(null);
+        };
+        document.addEventListener('pointerdown', onPointerDown);
+        document.addEventListener('keydown', onKeyDown);
+        return () => {
+            document.removeEventListener('pointerdown', onPointerDown);
+            document.removeEventListener('keydown', onKeyDown);
+        };
+    }, [openMenuCustomerId]);
 
     // ── Paginación Inteligente ──
     const [currentPage, setCurrentPage] = useState(1);
     const [itemsPerPage, setItemsPerPage] = useState(15);
     const tableTopRef = useRef(null);
 
+    // Proyección optimista local (solo vista) mientras la caja confirma las órdenes
+    const projectedCustomers = useMemo(() => {
+        const validCustomers = Array.isArray(customers) ? customers : [];
+        if (Object.keys(pendingCustomerOps).length === 0) return validCustomers;
+        return validCustomers.map(c => projectCustomerWithOptimisticOp(c, pendingCustomerOps[c.id]));
+    }, [customers, pendingCustomerOps]);
+
+    // Reconciliar operaciones optimistas con el estado real de supervisor_commands y snapshot
+    useEffect(() => {
+        if (Object.keys(pendingCustomerOps).length === 0) return undefined;
+        const toast = propShowToast || defaultShowToast;
+        const { nextOps, events, changed } = reconcileOptimisticCustomerOps({
+            pendingOps: pendingCustomerOps,
+            allCloudCmds,
+            customers,
+        });
+        if (events.length > 0) {
+            for (const evt of events) {
+                if (notifiedOptimisticCommandsRef.current.has(evt.commandId)) continue;
+                notifiedOptimisticCommandsRef.current.add(evt.commandId);
+                toast?.(evt.message, evt.type === 'reverted' ? 'error' : 'success');
+            }
+        }
+        if (changed) {
+            setPendingCustomerOps(nextOps);
+        }
+
+        const hasAppliedWaiting = Object.values(nextOps).some(op => Boolean(op?.appliedAt));
+        if (!hasAppliedWaiting) return undefined;
+        const timerId = setTimeout(() => {
+            setPendingCustomerOps(prev => {
+                const result = reconcileOptimisticCustomerOps({
+                    pendingOps: prev,
+                    allCloudCmds,
+                    customers,
+                });
+                if (result.events.length > 0) {
+                    for (const evt of result.events) {
+                        if (notifiedOptimisticCommandsRef.current.has(evt.commandId)) continue;
+                        notifiedOptimisticCommandsRef.current.add(evt.commandId);
+                        toast?.(evt.message, evt.type === 'reverted' ? 'error' : 'success');
+                    }
+                }
+                return result.changed ? result.nextOps : prev;
+            });
+        }, OPTIMISTIC_APPLIED_GRACE_MS + 250);
+        return () => clearTimeout(timerId);
+    }, [allCloudCmds, customers, pendingCustomerOps, propShowToast]);
+
     // Métricas globales de Clientes
     const metrics = useMemo(() => {
-        const validCustomers = Array.isArray(customers) ? customers : [];
+        const validCustomers = projectedCustomers;
 
         let totalFiadoUsd = 0;
         let totalFavorUsd = 0;
@@ -87,11 +163,11 @@ export default function MonitorDeudasTab({
             zeroBalanceCount,
             totalCustomers: validCustomers.length
         };
-    }, [customers]);
+    }, [projectedCustomers]);
 
     // Filtrar y ordenar clientes (Prioridad: Mayor Deuda primero, luego Saldo a Favor, luego Alfabético)
     const filteredCustomers = useMemo(() => {
-        const validCustomers = Array.isArray(customers) ? customers : [];
+        const validCustomers = projectedCustomers;
         return validCustomers
             .filter(c => {
                 const name = String(c.name || c.nombre || '').toLowerCase();
@@ -101,6 +177,9 @@ export default function MonitorDeudasTab({
 
                 const matchesSearch = !term || name.includes(term) || phone.includes(term) || code.includes(term);
                 if (!matchesSearch) return false;
+
+                // Mantener visible al cliente con operación en confirmación para feedback claro
+                if (c._optimisticOp) return true;
 
                 const deuda = Number(c.deuda) || 0;
                 const favor = Number(c.favor) || 0;
@@ -131,7 +210,7 @@ export default function MonitorDeudasTab({
                 const nameB = String(b.name || b.nombre || '').toLowerCase();
                 return nameA.localeCompare(nameB);
             });
-    }, [customers, searchTerm, filterType]);
+    }, [projectedCustomers, searchTerm, filterType]);
 
     // ── Reseteo de Página al Filtrar o Buscar ──
     useEffect(() => {
@@ -276,6 +355,20 @@ export default function MonitorDeudasTab({
     const handleQueueCustomerTransaction = async payload => {
         if (isQueueingTransaction) return;
         const monitorDeviceId = typeof localStorage !== 'undefined' ? localStorage.getItem('dj_device_id') : null;
+        const targetCustomer = (Array.isArray(customers) ? customers : []).find(item => item.id === payload.customerId)
+            || transactionModal?.customer
+            || null;
+        const optimisticOp = targetCustomer
+            ? buildOptimisticCustomerOperation({
+                commandId: payload.commandId,
+                customer: targetCustomer,
+                kind: payload.transactionType,
+                payload,
+            })
+            : null;
+        if (optimisticOp) {
+            setPendingCustomerOps(prev => ({ ...prev, [optimisticOp.customerId]: optimisticOp }));
+        }
         setIsQueueingTransaction(true);
         try {
             const result = await queueSupervisorCustomerTransaction({
@@ -290,6 +383,14 @@ export default function MonitorDeudasTab({
             window.dispatchEvent(new CustomEvent('supervisor_sync_requested'));
             return result;
         } catch (error) {
+            if (optimisticOp) {
+                setPendingCustomerOps(prev => {
+                    if (prev[optimisticOp.customerId]?.commandId !== optimisticOp.commandId) return prev;
+                    const next = { ...prev };
+                    delete next[optimisticOp.customerId];
+                    return next;
+                });
+            }
             const toast = propShowToast || defaultShowToast;
             toast?.(error.message || 'No se pudo enviar el movimiento.', 'error');
             throw error;
@@ -320,9 +421,17 @@ export default function MonitorDeudasTab({
             return;
         }
 
-        try {
-            const commandId = typeof createSupervisorCommandId === 'function' ? createSupervisorCommandId() : crypto.randomUUID();
+        const commandId = typeof createSupervisorCommandId === 'function' ? createSupervisorCommandId() : crypto.randomUUID();
+        const optimisticOp = buildOptimisticCustomerOperation({
+            commandId,
+            customer,
+            kind: 'RESET_ZERO',
+        });
+        if (optimisticOp) {
+            setPendingCustomerOps(prev => ({ ...prev, [optimisticOp.customerId]: optimisticOp }));
+        }
 
+        try {
             // 1. Encolar comando supervisor en Supabase
             const { error: cmdErr } = await supabaseCloud
                 .from('supervisor_commands')
@@ -365,6 +474,14 @@ export default function MonitorDeudasTab({
             return;
 
         } catch (err) {
+            if (optimisticOp) {
+                setPendingCustomerOps(prev => {
+                    if (prev[optimisticOp.customerId]?.commandId !== optimisticOp.commandId) return prev;
+                    const next = { ...prev };
+                    delete next[optimisticOp.customerId];
+                    return next;
+                });
+            }
             console.error('[MonitorDeudasTab] Error al reiniciar saldo:', err);
             toast && toast('Error al reiniciar saldo del cliente', 'error');
         } finally {
@@ -399,8 +516,17 @@ export default function MonitorDeudasTab({
             return;
         }
 
+        const commandId = typeof createSupervisorCommandId === 'function' ? createSupervisorCommandId() : crypto.randomUUID();
+        const optimisticOp = buildOptimisticCustomerOperation({
+            commandId,
+            customer,
+            kind: 'DELETE',
+        });
+        if (optimisticOp) {
+            setPendingCustomerOps(prev => ({ ...prev, [optimisticOp.customerId]: optimisticOp }));
+        }
+
         try {
-            const commandId = typeof createSupervisorCommandId === 'function' ? createSupervisorCommandId() : crypto.randomUUID();
             const { error: cmdErr } = await supabaseCloud
                 .from('supervisor_commands')
                 .insert({
@@ -433,6 +559,14 @@ export default function MonitorDeudasTab({
             setDeleteForceConfirmed(false);
             window.dispatchEvent(new CustomEvent('supervisor_sync_requested'));
         } catch (err) {
+            if (optimisticOp) {
+                setPendingCustomerOps(prev => {
+                    if (prev[optimisticOp.customerId]?.commandId !== optimisticOp.commandId) return prev;
+                    const next = { ...prev };
+                    delete next[optimisticOp.customerId];
+                    return next;
+                });
+            }
             console.error('[MonitorDeudasTab] Error al eliminar cliente:', err);
             toast && toast('Error al eliminar cliente', 'error');
         } finally {
@@ -788,24 +922,24 @@ export default function MonitorDeudasTab({
             </div>
 
             {/* SECCIÓN CLIENTES (MOBILE CARDS + DESKTOP TABLE) */}
-            <div ref={tableTopRef} className="bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-3xl overflow-hidden shadow-sm">
-                <div className="p-4 sm:p-5 border-b border-slate-100 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                    <div>
-                        <h4 className="text-xs sm:text-sm font-black uppercase tracking-wider text-slate-700 dark:text-slate-200">
-                            {filterType === 'deuda' ? 'Clientes con Deuda Activa (Fiados)' : filterType === 'favor' ? 'Clientes con Saldo a Favor' : filterType === 'aldia' ? 'Clientes al Día (Saldo $0)' : 'Todos los Clientes Registrados'}
+            <div ref={tableTopRef} className="bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-3xl overflow-visible shadow-sm">
+                <div className="px-4 py-3 sm:p-5 border-b border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2">
+                    <div className="min-w-0">
+                        <h4 className="text-xs sm:text-sm font-black uppercase tracking-wider text-slate-700 dark:text-slate-200 truncate">
+                            {filterType === 'deuda' ? 'Deudores (Fiados)' : filterType === 'favor' ? 'Saldo a Favor' : filterType === 'aldia' ? 'Clientes al Día' : 'Clientes Registrados'}
                         </h4>
                         <span className="text-[11px] font-bold text-slate-400">
                             {filteredCustomers.length === 0 ? '0 clientes' : (
                                 itemsPerPage === 'all' 
                                     ? `${filteredCustomers.length} cliente(s)`
-                                    : `Mostrando ${(validCurrentPage - 1) * effectiveItemsPerPage + 1}–${Math.min(validCurrentPage * effectiveItemsPerPage, filteredCustomers.length)} de ${filteredCustomers.length} cliente(s)`
+                                    : `${(validCurrentPage - 1) * effectiveItemsPerPage + 1}–${Math.min(validCurrentPage * effectiveItemsPerPage, filteredCustomers.length)} de ${filteredCustomers.length}`
                             )}
                         </span>
                     </div>
 
                     {/* Selector de Items por Página */}
-                    <div className="flex items-center gap-1.5 self-end sm:self-auto bg-slate-50 dark:bg-slate-800/60 p-1 rounded-xl border border-slate-200/60 dark:border-slate-700/60">
-                        <span className="text-[10px] font-bold text-slate-400 px-1.5">Ver:</span>
+                    <div className="flex items-center gap-1 bg-slate-50 dark:bg-slate-800/60 p-1 rounded-xl border border-slate-200/60 dark:border-slate-700/60 shrink-0">
+                        <span className="text-[10px] font-bold text-slate-400 px-1 hidden sm:inline">Ver:</span>
                         {[15, 30, 50, 'all'].map((size) => (
                             <button
                                 key={size}
@@ -843,11 +977,39 @@ export default function MonitorDeudasTab({
                                 const isExpanded = expandedCustomerId === c.id;
                                 const customerSales = isExpanded ? getCustomerSalesHistory(c) : [];
                                 const waUrl = getWhatsAppUrl(c.phone, c.name, deuda);
+                                const pendingOp = c._optimisticOp || null;
+                                const isPendingDelete = pendingOp?.kind === 'DELETE';
+                                const isPendingAny = Boolean(pendingOp);
 
                                 return (
-                                    <div key={c.id} className="p-3.5 sm:p-4 space-y-3">
-                                        {/* Cabecera Tarjeta Móvil */}
-                                        <div className="flex items-start justify-between gap-2.5">
+                                    <div
+                                        key={c.id}
+                                        className={`p-3.5 space-y-2.5 transition-all ${
+                                            isPendingDelete
+                                                ? 'opacity-60 bg-red-50/40 dark:bg-red-950/15'
+                                                : isPendingAny
+                                                    ? 'bg-indigo-50/25 dark:bg-indigo-950/10'
+                                                    : ''
+                                        }`}
+                                    >
+                                        {/* Cabecera Tarjeta Móvil (tocar abre Historial directamente) */}
+                                        <div
+                                            role="button"
+                                            tabIndex={0}
+                                            onClick={() => {
+                                                triggerHaptic();
+                                                setSelectedCustomerForHistory(c);
+                                            }}
+                                            onKeyDown={(e) => {
+                                                if (e.key === 'Enter' || e.key === ' ') {
+                                                    e.preventDefault();
+                                                    triggerHaptic();
+                                                    setSelectedCustomerForHistory(c);
+                                                }
+                                            }}
+                                            title="Toca para ver el historial"
+                                            className="flex items-start justify-between gap-2.5 rounded-2xl -mx-1 px-1 py-0.5 transition-colors active:bg-slate-50 dark:active:bg-slate-800/50 cursor-pointer"
+                                        >
                                             <div className="flex items-center gap-2.5 min-w-0 flex-1">
                                                 <div className={`w-9 h-9 rounded-2xl flex items-center justify-center font-black text-xs shrink-0 ${
                                                     isDeudor 
@@ -874,6 +1036,16 @@ export default function MonitorDeudasTab({
                                                         </p>
                                                     ) : (
                                                         <p className="text-[10px] text-slate-400 italic mt-0.5">Sin teléfono registrado</p>
+                                                    )}
+                                                    {pendingOp && (
+                                                        <span className={`inline-flex items-center gap-1 mt-1 px-2 py-0.5 rounded-full text-[9.5px] font-black ${
+                                                            isPendingDelete
+                                                                ? 'bg-red-100 text-red-700 dark:bg-red-950/60 dark:text-red-300'
+                                                                : 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300'
+                                                        }`}>
+                                                            <Loader2 size={10} className="animate-spin shrink-0" />
+                                                            <span>{pendingOp.label}</span>
+                                                        </span>
                                                     )}
                                                 </div>
                                             </div>
@@ -910,78 +1082,135 @@ export default function MonitorDeudasTab({
                                             </div>
                                         </div>
 
-                                        {/* Acciones de la Tarjeta Móvil */}
-                                        <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-slate-100 dark:border-slate-800/60">
-                                            <div className="flex flex-wrap items-center gap-1.5">
-                                                {pairedDeviceId && <>
-                                                    <button type="button" onClick={() => setTransactionModal({ customer: c, type: 'CREDITO' })} className="rounded-xl bg-rose-50 px-2.5 py-1.5 text-[11px] font-bold text-rose-700 dark:bg-rose-950/40 dark:text-rose-300"><Plus size={13} className="inline" /> Agregar deuda</button>
-                                                    <button type="button" onClick={() => setTransactionModal({ customer: c, type: 'ABONO' })} className="rounded-xl bg-emerald-50 px-2.5 py-1.5 text-[11px] font-bold text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300"><CreditCard size={13} className="inline" /> Recibir abono</button>
-                                                </>}
+                                        {/* Acciones de la Tarjeta Móvil: 1 sola fila limpia + menú ⋮ redondeado */}
+                                        <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-slate-100 dark:border-slate-800/60">
+                                            <div className="flex items-center gap-2 min-w-0 flex-1">
+                                                {pairedDeviceId ? (
+                                                    <button
+                                                        type="button"
+                                                        disabled={isPendingAny}
+                                                        onClick={() => { triggerHaptic(); setTransactionModal({ customer: c, type: 'ABONO' }); }}
+                                                        className="flex-1 min-h-[40px] px-3 py-2 rounded-xl bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 text-xs font-black flex items-center justify-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                                                    >
+                                                        <CreditCard size={14} className="shrink-0" />
+                                                        <span className="truncate">Recibir abono</span>
+                                                    </button>
+                                                ) : (
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => { triggerHaptic(); setSelectedCustomerForHistory(c); }}
+                                                        className="flex-1 min-h-[40px] px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                                                    >
+                                                        <BookOpen size={14} className="shrink-0" />
+                                                        <span>Historial</span>
+                                                    </button>
+                                                )}
                                                 {waUrl && (
                                                     <a
                                                         href={waUrl}
                                                         target="_blank"
                                                         rel="noopener noreferrer"
-                                                        className="px-2.5 py-1.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 text-emerald-600 dark:text-emerald-400 text-[11px] font-bold flex items-center gap-1 transition-all"
+                                                        title="Cobrar por WhatsApp"
+                                                        className="min-h-[40px] px-3 py-2 rounded-xl bg-emerald-50/70 hover:bg-emerald-100 dark:bg-emerald-950/30 text-emerald-600 dark:text-emerald-400 text-xs font-bold flex items-center justify-center gap-1.5 transition-colors shrink-0"
                                                     >
-                                                        <MessageCircle size={13} />
-                                                        <span>Cobrar WhatsApp</span>
+                                                        <MessageCircle size={15} className="shrink-0" />
+                                                        <span>WhatsApp</span>
                                                     </a>
-                                                )}
-                                                <button
-                                                    type="button"
-                                                    onClick={() => {
-                                                        triggerHaptic();
-                                                        setSelectedCustomerForHistory(c);
-                                                    }}
-                                                    className="px-2.5 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 text-[11px] font-bold flex items-center gap-1 transition-all cursor-pointer"
-                                                >
-                                                    <BookOpen size={12} />
-                                                    <span>Historial</span>
-                                                </button>
-                                                {pairedDeviceId && (
-                                                    <>
-                                                        <button
-                                                            type="button"
-                                                            onClick={() => {
-                                                                triggerHaptic();
-                                                                setResetReason('');
-                                                                setResetModalCustomer(c);
-                                                            }}
-                                                            title="Colocar saldo en $0 con motivo"
-                                                            className="px-2.5 py-1.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300 text-[11px] font-bold flex items-center gap-1 transition-all cursor-pointer"
-                                                        >
-                                                            <RotateCcw size={12} />
-                                                            <span>Poner en $0</span>
-                                                        </button>
-                                                        <button
-                                                            type="button"
-                                                            onClick={() => {
-                                                                triggerHaptic();
-                                                                setDeleteReason('');
-                                                                setDeleteForceConfirmed(false);
-                                                                setDeleteModalCustomer(c);
-                                                            }}
-                                                            title="Eliminar cliente"
-                                                            className="px-2.5 py-1.5 rounded-xl bg-red-50 dark:bg-red-950/40 text-red-600 dark:text-red-400 text-[11px] font-bold flex items-center gap-1 transition-all cursor-pointer"
-                                                        >
-                                                            <Trash2 size={12} />
-                                                            <span>Eliminar</span>
-                                                        </button>
-                                                    </>
                                                 )}
                                             </div>
 
-                                            <button
-                                                type="button"
-                                                onClick={() => {
-                                                    triggerHaptic();
-                                                    setExpandedCustomerId(isExpanded ? null : c.id);
-                                                }}
-                                                className="p-1.5 rounded-xl text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 cursor-pointer"
-                                            >
-                                                {isExpanded ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
-                                            </button>
+                                            {/* Menú ⋮ redondeado con acciones secundarias y destructivas aisladas */}
+                                            <div className="relative shrink-0" data-customer-actions-menu>
+                                                <button
+                                                    type="button"
+                                                    aria-label={`Más opciones para ${c.name}`}
+                                                    aria-haspopup="menu"
+                                                    aria-expanded={openMenuCustomerId === c.id}
+                                                    onClick={() => {
+                                                        triggerHaptic();
+                                                        setOpenMenuCustomerId(prev => prev === c.id ? null : c.id);
+                                                    }}
+                                                    className={`flex h-11 w-11 items-center justify-center rounded-xl border transition-colors cursor-pointer ${
+                                                        openMenuCustomerId === c.id
+                                                            ? 'border-indigo-300 bg-indigo-50 text-indigo-600 dark:border-indigo-700 dark:bg-indigo-950/40 dark:text-indigo-300'
+                                                            : 'border-slate-200/80 bg-slate-50 text-slate-500 hover:bg-slate-100 dark:border-slate-700/80 dark:bg-slate-800/70 dark:text-slate-300'
+                                                    }`}
+                                                >
+                                                    <MoreVertical size={17} />
+                                                </button>
+                                                {openMenuCustomerId === c.id && (
+                                                    <div
+                                                        role="menu"
+                                                        className="absolute right-0 bottom-12 z-40 w-52 rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-1.5 shadow-xl space-y-0.5 animate-in fade-in"
+                                                    >
+                                                        {pairedDeviceId && (
+                                                            <button
+                                                                type="button"
+                                                                role="menuitem"
+                                                                disabled={isPendingAny}
+                                                                onClick={() => {
+                                                                    setOpenMenuCustomerId(null);
+                                                                    triggerHaptic();
+                                                                    setTransactionModal({ customer: c, type: 'CREDITO' });
+                                                                }}
+                                                                className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2.5 text-left text-xs font-bold text-slate-700 hover:bg-rose-50 hover:text-rose-700 dark:text-slate-200 dark:hover:bg-rose-950/40 dark:hover:text-rose-300 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                                                            >
+                                                                <Plus size={14} className="text-rose-500 shrink-0" />
+                                                                <span>Agregar deuda</span>
+                                                            </button>
+                                                        )}
+                                                        <button
+                                                            type="button"
+                                                            role="menuitem"
+                                                            onClick={() => {
+                                                                setOpenMenuCustomerId(null);
+                                                                triggerHaptic();
+                                                                setSelectedCustomerForHistory(c);
+                                                            }}
+                                                            className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2.5 text-left text-xs font-bold text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800 cursor-pointer"
+                                                        >
+                                                            <BookOpen size={14} className="text-slate-400 shrink-0" />
+                                                            <span>Ver historial</span>
+                                                        </button>
+                                                        {pairedDeviceId && (
+                                                            <>
+                                                                <div className="my-1 border-t border-slate-100 dark:border-slate-800" />
+                                                                <button
+                                                                    type="button"
+                                                                    role="menuitem"
+                                                                    disabled={isPendingAny}
+                                                                    onClick={() => {
+                                                                        setOpenMenuCustomerId(null);
+                                                                        triggerHaptic();
+                                                                        setResetReason('');
+                                                                        setResetModalCustomer(c);
+                                                                    }}
+                                                                    className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2.5 text-left text-xs font-bold text-amber-700 hover:bg-amber-50 dark:text-amber-300 dark:hover:bg-amber-950/40 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                                                                >
+                                                                    <RotateCcw size={14} className="shrink-0" />
+                                                                    <span>Poner en $0</span>
+                                                                </button>
+                                                                <button
+                                                                    type="button"
+                                                                    role="menuitem"
+                                                                    disabled={isPendingAny}
+                                                                    onClick={() => {
+                                                                        setOpenMenuCustomerId(null);
+                                                                        triggerHaptic();
+                                                                        setDeleteReason('');
+                                                                        setDeleteForceConfirmed(false);
+                                                                        setDeleteModalCustomer(c);
+                                                                    }}
+                                                                    className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2.5 text-left text-xs font-bold text-red-600 hover:bg-red-50 dark:text-red-400 dark:hover:bg-red-950/40 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                                                                >
+                                                                    <Trash2 size={14} className="shrink-0" />
+                                                                    <span>Eliminar cliente</span>
+                                                                </button>
+                                                            </>
+                                                        )}
+                                                    </div>
+                                                )}
+                                            </div>
                                         </div>
 
                                         {/* Historial Desplegable Rápido en Móvil */}
@@ -1091,9 +1320,21 @@ export default function MonitorDeudasTab({
                                         const isDeudor = deuda > 0.01;
                                         const isFavor = favor > 0.01;
                                         const waUrl = getWhatsAppUrl(c.phone, c.name, deuda);
+                                        const pendingOp = c._optimisticOp || null;
+                                        const isPendingDelete = pendingOp?.kind === 'DELETE';
+                                        const isPendingAny = Boolean(pendingOp);
 
                                         return (
-                                            <tr key={c.id} className="hover:bg-slate-50/50 dark:hover:bg-slate-800/30 transition-colors">
+                                            <tr
+                                                key={c.id}
+                                                className={`transition-all ${
+                                                    isPendingDelete
+                                                        ? 'opacity-60 bg-red-50/40 dark:bg-red-950/15'
+                                                        : isPendingAny
+                                                            ? 'bg-indigo-50/25 dark:bg-indigo-950/10'
+                                                            : 'hover:bg-slate-50/50 dark:hover:bg-slate-800/30'
+                                                }`}
+                                            >
                                                 <td className="py-3 px-4 whitespace-nowrap">
                                                     <div className="flex items-center gap-2.5">
                                                         <div className={`w-8 h-8 rounded-xl flex items-center justify-center font-black text-xs shrink-0 ${
@@ -1105,9 +1346,19 @@ export default function MonitorDeudasTab({
                                                             <span className="font-black text-slate-800 dark:text-white capitalize block">
                                                                 {c.name}
                                                             </span>
-                                                            <span className="text-[10px] font-mono text-slate-400">
+                                                            <span className="text-[10px] font-mono text-slate-400 block">
                                                                 {c.code || 'S/C'}
                                                             </span>
+                                                            {pendingOp && (
+                                                                <span className={`inline-flex items-center gap-1 mt-1 px-2 py-0.5 rounded-full text-[9.5px] font-black ${
+                                                                    isPendingDelete
+                                                                        ? 'bg-red-100 text-red-700 dark:bg-red-950/60 dark:text-red-300'
+                                                                        : 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300'
+                                                                }`}>
+                                                                    <Loader2 size={10} className="animate-spin shrink-0" />
+                                                                    <span>{pendingOp.label}</span>
+                                                                </span>
+                                                            )}
                                                         </div>
                                                     </div>
                                                 </td>
@@ -1138,8 +1389,8 @@ export default function MonitorDeudasTab({
                                                 <td className="py-3 px-4 text-center whitespace-nowrap">
                                                     <div className="flex flex-wrap items-center justify-center gap-1.5">
                                                         {pairedDeviceId && <>
-                                                            <button type="button" onClick={() => setTransactionModal({ customer: c, type: 'CREDITO' })} className="rounded-xl bg-rose-50 px-2.5 py-1 text-[11px] font-bold text-rose-700 dark:bg-rose-950/40 dark:text-rose-300">Agregar deuda</button>
-                                                            <button type="button" onClick={() => setTransactionModal({ customer: c, type: 'ABONO' })} className="rounded-xl bg-emerald-50 px-2.5 py-1 text-[11px] font-bold text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300">Recibir abono</button>
+                                                            <button type="button" disabled={isPendingAny} onClick={() => setTransactionModal({ customer: c, type: 'CREDITO' })} className="rounded-xl bg-rose-50 px-2.5 py-1 text-[11px] font-bold text-rose-700 dark:bg-rose-950/40 dark:text-rose-300 disabled:opacity-50 disabled:cursor-not-allowed">Agregar deuda</button>
+                                                            <button type="button" disabled={isPendingAny} onClick={() => setTransactionModal({ customer: c, type: 'ABONO' })} className="rounded-xl bg-emerald-50 px-2.5 py-1 text-[11px] font-bold text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300 disabled:opacity-50 disabled:cursor-not-allowed">Recibir abono</button>
                                                         </>}
                                                         {waUrl && (
                                                             <a
@@ -1179,13 +1430,14 @@ export default function MonitorDeudasTab({
                                                         })()}
                                                         <button
                                                             type="button"
+                                                            disabled={isPendingAny}
                                                             onClick={() => {
                                                                 triggerHaptic();
                                                                 setResetReason('');
                                                                 setResetModalCustomer(c);
                                                             }}
                                                             title="Colocar saldo en $0 con motivo (Modo Supervisor)"
-                                                            className="px-2.5 py-1 rounded-xl bg-amber-50 dark:bg-amber-950/40 hover:bg-amber-100 dark:hover:bg-amber-900/40 text-[11px] font-bold text-amber-700 dark:text-amber-300 flex items-center gap-1 transition-colors cursor-pointer"
+                                                            className="px-2.5 py-1 rounded-xl bg-amber-50 dark:bg-amber-950/40 hover:bg-amber-100 dark:hover:bg-amber-900/40 text-[11px] font-bold text-amber-700 dark:text-amber-300 flex items-center gap-1 transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                                                         >
                                                             <RotateCcw size={12} className="text-amber-600 dark:text-amber-400" />
                                                             <span>Poner en $0</span>
@@ -1193,6 +1445,7 @@ export default function MonitorDeudasTab({
                                                         {pairedDeviceId && (
                                                             <button
                                                                 type="button"
+                                                                disabled={isPendingAny}
                                                                 onClick={() => {
                                                                     triggerHaptic();
                                                                     setDeleteReason('');
@@ -1200,7 +1453,7 @@ export default function MonitorDeudasTab({
                                                                     setDeleteModalCustomer(c);
                                                                 }}
                                                                 title="Eliminar cliente (Modo Supervisor)"
-                                                                className="px-2.5 py-1 rounded-xl bg-red-50 dark:bg-red-950/40 hover:bg-red-100 dark:hover:bg-red-900/40 text-[11px] font-bold text-red-600 dark:text-red-400 flex items-center gap-1 transition-colors cursor-pointer"
+                                                                className="px-2.5 py-1 rounded-xl bg-red-50 dark:bg-red-950/40 hover:bg-red-100 dark:hover:bg-red-900/40 text-[11px] font-bold text-red-600 dark:text-red-400 flex items-center gap-1 transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                                                             >
                                                                 <Trash2 size={12} />
                                                                 <span>Eliminar</span>

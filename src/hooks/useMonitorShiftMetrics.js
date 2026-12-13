@@ -663,9 +663,15 @@ export function useMonitorShiftMetrics({
                 return false;
             });
 
-            // Filtrar para métricas generales y de caja
-            const salesForStats = g.sales.filter(s => s.tipo === 'VENTA' || s.tipo === 'VENTA_FIADA' || s.tipo === 'VENTA_CASHEA');
-            const salesForCashFlow = g.sales.filter(s => s.tipo === 'VENTA' || s.tipo === 'VENTA_FIADA' || s.tipo === 'VENTA_CASHEA' || s.tipo === 'COBRO_DEUDA' || s.tipo === 'PAGO_PROVEEDOR');
+            // Filtrar para métricas generales y de caja (excluyendo movimientos ANULADOS archivados en el cierre)
+            const salesForStats = g.sales.filter(s =>
+                s.status !== 'ANULADA' &&
+                (s.tipo === 'VENTA' || s.tipo === 'VENTA_FIADA' || s.tipo === 'VENTA_CASHEA')
+            );
+            const salesForCashFlow = g.sales.filter(s =>
+                s.status !== 'ANULADA' &&
+                (s.tipo === 'VENTA' || s.tipo === 'VENTA_FIADA' || s.tipo === 'VENTA_CASHEA' || s.tipo === 'COBRO_DEUDA' || s.tipo === 'PAGO_PROVEEDOR')
+            );
 
             const calculatedTotalUsd = salesForStats.reduce((sum, s) => sum + (s.totalUsd || 0), 0);
             const calculatedTotalBs = salesForStats.reduce((sum, s) => sum + (s.totalBs || 0), 0);
