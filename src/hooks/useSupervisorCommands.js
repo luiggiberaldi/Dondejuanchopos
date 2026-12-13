@@ -1049,7 +1049,8 @@ export function useSupervisorCommands(deviceId) {
                         window.dispatchEvent(new CustomEvent('app_storage_update', { detail: { key: 'bodega_products_v1' } }));
 
                         try {
-                            if (result.updatedSales) await pushCloudSync('bodega_sales_v1', result.updatedSales, true);
+                            // Usar delta fast-path (2 KB) en vez de forceUnconditional (4.9 MB) para evitar timeouts 522/544 al anular.
+                            if (result.updatedSales) await pushCloudSync('bodega_sales_v1', result.updatedSales, false);
                             if (result.updatedProducts) await pushCloudSync('bodega_products_v1', result.updatedProducts, true);
                             if (result.updatedCustomers) await pushCloudSync('bodega_customers_v1', result.updatedCustomers, true);
                         } catch (syncErr) {

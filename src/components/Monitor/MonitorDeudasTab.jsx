@@ -1000,9 +1000,9 @@ export default function MonitorDeudasTab({
                                                             const isCobro = s.tipo === 'COBRO_DEUDA';
                                                             const payInfo = getCustomerMovementPaymentInfo(s);
                                                             const voidCommand = (isFiada || isCobro) ? getMovementVoidCommand(s) : null;
-                                                            const isVoided = s.status === 'ANULADA';
-                                                            const isPendingVoid = Boolean(pendingMovementVoids[s.id]
-                                                                || (['pending', 'applied', 'applied_with_warnings'].includes(voidCommand?.status) && !isVoided));
+                                                            const isVoidConfirmedByCmd = ['applied', 'applied_with_warnings'].includes(voidCommand?.status);
+                                                            const isVoided = s.status === 'ANULADA' || isVoidConfirmedByCmd;
+                                                            const isPendingVoid = Boolean(!isVoided && (pendingMovementVoids[s.id] || voidCommand?.status === 'pending'));
                                                             const canVoidMovement = (isFiada || isCobro) && (s.customerId || s.clienteId) === (c.id || c._id);
                                                             const dateStr = s.timestamp ? new Date(s.timestamp).toLocaleDateString([], { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' }) : '';
 
@@ -1354,9 +1354,9 @@ export default function MonitorDeudasTab({
                                     const isCobro = s.tipo === 'COBRO_DEUDA';
                                     const payInfo = getCustomerMovementPaymentInfo(s);
                                     const voidCommand = (isFiada || isCobro) ? getMovementVoidCommand(s) : null;
-                                    const isVoided = s.status === 'ANULADA';
-                                    const isPendingVoid = Boolean(pendingMovementVoids[s.id]
-                                        || (['pending', 'applied', 'applied_with_warnings'].includes(voidCommand?.status) && !isVoided));
+                                    const isVoidConfirmedByCmd = ['applied', 'applied_with_warnings'].includes(voidCommand?.status);
+                                    const isVoided = s.status === 'ANULADA' || isVoidConfirmedByCmd;
+                                    const isPendingVoid = Boolean(!isVoided && (pendingMovementVoids[s.id] || voidCommand?.status === 'pending'));
                                     const canVoidMovement = (isFiada || isCobro) && (s.customerId || s.clienteId) === (selectedCustomerForHistory.id || selectedCustomerForHistory._id);
                                     const dateStr = s.timestamp ? new Date(s.timestamp).toLocaleString([], { dateStyle: 'short', timeStyle: 'short' }) : '';
 

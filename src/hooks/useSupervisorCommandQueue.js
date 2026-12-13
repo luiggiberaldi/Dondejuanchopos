@@ -220,7 +220,8 @@ export function useSupervisorCommandQueue({
                 .limit(150);
 
             if (error) throw error;
-            const all = Array.isArray(data) ? data : [];
+            // Excluir reservas internas de correlativo (sale_number_claim): no son órdenes del supervisor.
+            const all = (Array.isArray(data) ? data : []).filter(c => c?.payload?.action !== 'sale_number_claim');
             setAllCloudCmds(all);
             setCloudPendingCmds(all.filter(c => c.status === 'pending'));
         } catch (err) {
