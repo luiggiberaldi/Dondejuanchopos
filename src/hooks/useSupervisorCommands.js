@@ -616,7 +616,8 @@ export function useSupervisorCommands(deviceId) {
                             if (appliedLocally) {
                                 window.dispatchEvent(new CustomEvent('app_storage_update', { detail: { key: 'bodega_sales_v1' } }));
                                 window.dispatchEvent(new CustomEvent('app_storage_update', { detail: { key: 'bodega_customers_v1', value: savedCustomers } }));
-                                await pushCloudSync('bodega_sales_v1', await storageService.getItem('bodega_sales_v1', []), true);
+                                // Usar delta fast-path (~2 KB) en vez de forceUnconditional (5 MB) para no saturar Supabase.
+                                await pushCloudSync('bodega_sales_v1', await storageService.getItem('bodega_sales_v1', []), false);
                                 await pushCloudSync('bodega_customers_v1', savedCustomers, true);
                                 await logEvent('CLIENTE', payload.transactionType === 'ABONO' ? 'ABONO_REGISTRADO' : 'CREDITO_REGISTRADO',
                                     `${payload.transactionType === 'ABONO' ? 'Abono' : 'Crédito'} supervisor de $${payload.amountUsd} para ${savedCustomers.find(c => c.id === customerId)?.name || customerCode || customerId}`,
@@ -674,7 +675,7 @@ export function useSupervisorCommands(deviceId) {
                             markApplied(command.id);
                             await updateCommandStatus(command.id, 'applied');
                             window.dispatchEvent(new CustomEvent('app_storage_update', { detail: { key: 'bodega_sales_v1' } }));
-                            await pushCloudSync('bodega_sales_v1', updatedSales, true).catch(() => {});
+                            await pushCloudSync('bodega_sales_v1', updatedSales, false).catch(() => {});
                         } else {
                             await updateCommandStatus(command.id, 'failed', 'Registro no encontrado en la caja');
                         }
@@ -826,8 +827,7 @@ export function useSupervisorCommands(deviceId) {
                         window.dispatchEvent(new CustomEvent('supervisor_expense_registered', { detail: { gasto } }));
 
                         if (updatedSales) {
-                            await pushCloudSync('bodega_sales_v1', updatedSales, true).catch(() => {});
-                            await pushCloudSync('bodega_sales_mirror_v1', updatedSales, true).catch(() => {});
+                            await pushCloudSync('bodega_sales_v1', updatedSales, false).catch(() => {});
                         }
                     } catch (err) {
                         appliedIds.delete(command.id);
