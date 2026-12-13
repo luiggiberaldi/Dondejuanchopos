@@ -92,7 +92,9 @@ export async function getAllPaymentMethods() {
         Icon: ICON_COMPONENTS[m.icon] || null,
     }));
 
-    return [...mergedFactory, ...customMethods];
+    const result = [...mergedFactory, ...customMethods];
+    _customMethodsCache = result.map(({ Icon, ...rest }) => rest);
+    return result;
 }
 
 /** Obtener métodos activos (fábrica + custom) para el Checkout */
@@ -161,6 +163,11 @@ export const toTitleCase = (str) => {
         .replace(/\b\w/g, (txt) => txt.toUpperCase());
 };
 
+export function isRawCustomMethodId(value) {
+    if (!value || typeof value !== 'string') return false;
+    return /^custom[\s_]\d+$/i.test(value.trim());
+}
+
 // In-memory cache for synchronous lookups (populated from IndexedDB)
 let _customMethodsCache = null;
 let _cacheInitPromise = null;
@@ -168,10 +175,11 @@ let _cacheInitPromise = null;
 async function _initCache() {
     try {
         const saved = await storageService.getItem(PM_KEY, null);
-        _customMethodsCache = saved || [];
+        _customMethodsCache = Array.isArray(saved) ? saved : [];
     } catch (e) {
         _customMethodsCache = [];
     }
+    return _customMethodsCache;
 }
 
 // Call this early in the app lifecycle to warm up the cache
@@ -182,8 +190,28 @@ export function initPaymentMethodsCache() {
     return _cacheInitPromise;
 }
 
+// Force-refresh cache (used after cloud sync updates bodega_payment_methods_v1)
+export async function refreshPaymentMethodsCache(overrideMethods = null) {
+    if (Array.isArray(overrideMethods)) {
+        _customMethodsCache = overrideMethods.map(({ Icon, ...rest }) => rest);
+        return _customMethodsCache;
+    }
+    _cacheInitPromise = _initCache();
+    return _cacheInitPromise;
+}
+
 // Auto-init on module load
 initPaymentMethodsCache();
+
+// Keep cache synchronized when cloud sync updates payment methods in IndexedDB
+if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+    window.addEventListener('app_storage_update', (event) => {
+        const key = event?.detail?.key;
+        if (!key || key === PM_KEY) {
+            refreshPaymentMethodsCache();
+        }
+    });
+}
 
 function _findCustom(id) {
     if (!_customMethodsCache) return null;
@@ -203,12 +231,12 @@ export const getPaymentLabel = (id, fallbackLabel) => {
     if (id === 'fiado') return 'Fiado (Por Cobrar)';
     if (id === 'cashea') return 'Cashea (Por Cobrar)';
 
-    // Use fallback if provided and it's not a raw ID
-    if (fallbackLabel && fallbackLabel !== id && !fallbackLabel.startsWith('custom_')) {
+    // Use fallback if provided and it's not a raw ID (including "custom 1783..." with space)
+    if (fallbackLabel && fallbackLabel !== id && !fallbackLabel.startsWith('custom_') && !isRawCustomMethodId(fallbackLabel)) {
         return toTitleCase(fallbackLabel);
     }
 
-    if (id && id.startsWith('custom_')) return 'Metodo Personalizado';
+    if (id && (id.startsWith('custom_') || isRawCustomMethodId(id))) return 'Metodo Personalizado';
 
     return toTitleCase(id);
 };

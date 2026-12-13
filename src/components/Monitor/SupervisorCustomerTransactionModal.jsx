@@ -82,9 +82,13 @@ export default function SupervisorCustomerTransactionModal({ customer, type, bcv
         setBusy(true);
         setError('');
         try {
+            const selectedMethodObj = type === 'ABONO'
+                ? selectedMethods.find(method => method.id === paymentMethod)
+                : null;
             const payload = buildSupervisorCustomerTransaction({
                 customer, type, amount, currency, bcvRate: rate, tasaCop: copRate, copEnabled,
                 paymentMethod: type === 'ABONO' ? paymentMethod : null,
+                paymentMethodLabel: selectedMethodObj?.label || null,
                 actor: { id: supervisorUser?.id, nombre: supervisorUser?.nombre || 'Supervisor', rol: supervisorUser?.rol || 'SUPERVISOR', deviceId: typeof localStorage !== 'undefined' ? localStorage.getItem('dj_device_id') : null },
                 commandId,
                 recordId,
@@ -115,9 +119,28 @@ export default function SupervisorCustomerTransactionModal({ customer, type, bcv
                 <div className="flex gap-2" role="group" aria-label="Moneda">
                     {currencies.map(item => <button type="button" key={item} onClick={() => { setCurrency(item); editAmount(''); setPaymentMethod(''); }} className={`flex-1 rounded-xl border py-2 text-sm font-bold ${currency === item ? 'border-indigo-500 bg-indigo-50 text-indigo-700 dark:bg-indigo-950/40 dark:text-indigo-300' : 'border-slate-200 text-slate-500 dark:border-slate-700'}`}>{item}</button>)}
                 </div>
-                <label className="block space-y-1 text-xs font-bold text-slate-500">Monto ({currency})
-                    <input inputMode="decimal" type="number" min="0.01" step="0.01" required value={amount} onChange={event => editAmount(event.target.value)} className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-base text-slate-900 outline-none transition-shadow focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/30 dark:border-slate-700 dark:bg-slate-800 dark:text-white" />
-                </label>
+                <div className="block space-y-1 text-xs font-bold text-slate-500">
+                    <div className="flex items-center justify-between gap-2">
+                        <label htmlFor="supervisor-tx-amount">Monto ({currency})</label>
+                        {type === 'ABONO' && currentDebt > 0.009 && (currency === 'USD' || (currency === 'BS' && rate > 0) || (currency === 'COP' && copRate > 0)) && (
+                            <button
+                                type="button"
+                                onClick={() => {
+                                    const fullAmount = currency === 'BS'
+                                        ? (currentDebt * rate).toFixed(2)
+                                        : currency === 'COP'
+                                            ? (currentDebt * copRate).toFixed(2)
+                                            : currentDebt.toFixed(2);
+                                    editAmount(fullAmount);
+                                }}
+                                className="rounded-lg bg-emerald-50 px-2 py-0.5 text-[11px] font-black text-emerald-700 transition-colors hover:bg-emerald-100 dark:bg-emerald-950/50 dark:text-emerald-300"
+                            >
+                                Saldar deuda completa
+                            </button>
+                        )}
+                    </div>
+                    <input id="supervisor-tx-amount" inputMode="decimal" type="number" min="0.01" step="0.01" required value={amount} onChange={event => editAmount(event.target.value)} className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-base text-slate-900 outline-none transition-shadow focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/30 dark:border-slate-700 dark:bg-slate-800 dark:text-white" />
+                </div>
                 {currency !== 'USD' && <p className="text-xs text-slate-500">Equivalente aproximado: ${formatUsd(amountUsd)} USD · Tasa {currency === 'BS' ? formatBs(rate) : formatBs(copRate)}</p>}
                 {type === 'ABONO' && <div className="space-y-1 text-xs font-bold text-slate-500">
                     <span>Método de pago</span>
@@ -163,7 +186,16 @@ export default function SupervisorCustomerTransactionModal({ customer, type, bcv
                     <input type="hidden" required value={paymentMethod} />
                 </div>}
                 <div className="rounded-xl bg-slate-50 p-3 text-xs font-bold text-slate-700 dark:bg-slate-800 dark:text-slate-200">{expectedBalance}</div>
-                {needsHighApproval && <label className="flex gap-2 rounded-xl border border-amber-300 bg-amber-50 p-3 text-xs text-amber-900 dark:border-amber-800 dark:bg-amber-950/30 dark:text-amber-200"><input type="checkbox" checked={approvedHighAmount} onChange={event => setApprovedHighAmount(event.target.checked)} />Confirmo el importe, su equivalente y el saldo resultante.</label>}
+                {needsHighApproval && (
+                    <label className="flex gap-2 rounded-xl border border-amber-300 bg-amber-50 p-3 text-xs text-amber-900 dark:border-amber-800 dark:bg-amber-950/30 dark:text-amber-200">
+                        <input type="checkbox" checked={approvedHighAmount} onChange={event => setApprovedHighAmount(event.target.checked)} className="mt-0.5 shrink-0" />
+                        <span>
+                            <strong>Monto inusualmente alto (${formatUsd(amountUsd)} USD)</strong>
+                            {type === 'ABONO' && predictedFavor > 300 ? ` — dejaría $${formatUsd(predictedFavor)} a favor (deuda actual: $${formatUsd(currentDebt)}). ` : '. '}
+                            Confirmo que el importe, los decimales y la moneda son correctos.
+                        </span>
+                    </label>
+                )}
                 {error && <p role="alert" className="text-xs font-bold text-rose-600">{error}</p>}
                 <footer className="flex gap-2"><button type="button" onClick={onClose} disabled={busy} className="flex-1 rounded-xl bg-slate-100 py-2.5 text-sm font-bold text-slate-700 transition-colors hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700">Cancelar</button><button type="submit" disabled={busy || !amount || (type === 'ABONO' && (!paymentMethod || !selectedMethods.some(method => method.id === paymentMethod))) || (needsHighApproval && !approvedHighAmount)} className={`flex-1 rounded-xl py-2.5 text-sm font-black text-white transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${type === 'ABONO' ? 'bg-emerald-600 hover:bg-emerald-700' : 'bg-rose-600 hover:bg-rose-700'}`}>{busy ? 'Enviando…' : 'Enviar a caja'}</button></footer>
             </form>

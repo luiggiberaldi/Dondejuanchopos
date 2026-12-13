@@ -3,7 +3,7 @@ import {
     BookOpen, Search, User, Phone, MessageCircle, ChevronDown, ChevronUp,
     CheckCircle2, Wallet, ArrowUpRight, ArrowDownRight, X, RotateCcw,
     ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, Users, Plus, CreditCard,
-    AlertTriangle, Loader2
+    AlertTriangle, Loader2, Trash2
 } from 'lucide-react';
 import { formatUsd, formatBs, formatCop } from '../../utils/calculatorUtils';
 import { supabaseCloud } from '../../config/supabaseCloud';
@@ -36,6 +36,11 @@ export default function MonitorDeudasTab({
     const [expandedCustomerId, setExpandedCustomerId] = useState(null);
     const [selectedCustomerForHistory, setSelectedCustomerForHistory] = useState(null);
     const [resetModalCustomer, setResetModalCustomer] = useState(null);
+    const [resetReason, setResetReason] = useState('');
+    const [deleteModalCustomer, setDeleteModalCustomer] = useState(null);
+    const [deleteReason, setDeleteReason] = useState('');
+    const [deleteForceConfirmed, setDeleteForceConfirmed] = useState(false);
+    const [isDeletingCustomer, setIsDeletingCustomer] = useState(false);
     const [transactionModal, setTransactionModal] = useState(null);
     const [movementToVoid, setMovementToVoid] = useState(null);
     const [voidReason, setVoidReason] = useState('');
@@ -293,19 +298,24 @@ export default function MonitorDeudasTab({
         }
     };
 
-    // Reiniciar saldo a $0 desde el Monitor de Supervisión
+    // Reiniciar saldo a $0 desde el Monitor de Supervisión (con motivo obligatorio)
     const handleConfirmResetBalance = async () => {
         const customer = resetModalCustomer;
         if (!customer) return;
+        const trimmedReason = resetReason.trim();
+        const toast = propShowToast || defaultShowToast;
+        if (trimmedReason.length < 3) {
+            toast && toast('Escribe el motivo del ajuste a $0 (mínimo 3 caracteres).', 'error');
+            return;
+        }
         triggerHaptic && triggerHaptic();
         setIsResetting(true);
 
-        const toast = propShowToast || defaultShowToast;
         const targetPrimary = pairedDeviceId || (typeof localStorage !== 'undefined' ? localStorage.getItem('dj_paired_device_id') : null);
         const myDeviceId = typeof localStorage !== 'undefined' ? localStorage.getItem('dj_device_id') : null;
 
         if (!supabaseCloud || !targetPrimary || !myDeviceId) {
-            (propShowToast || defaultShowToast)('Falta la conexión, la caja emparejada o la identidad del Supervisor.', 'error');
+            toast('Falta la conexión, la caja emparejada o la identidad del Supervisor.', 'error');
             setIsResetting(false);
             return;
         }
@@ -314,42 +324,43 @@ export default function MonitorDeudasTab({
             const commandId = typeof createSupervisorCommandId === 'function' ? createSupervisorCommandId() : crypto.randomUUID();
 
             // 1. Encolar comando supervisor en Supabase
-            if (supabaseCloud) {
-                const { error: cmdErr } = await supabaseCloud
-                    .from('supervisor_commands')
-                    .insert({
-                        id: commandId,
-                        primary_device_id: targetPrimary,
-                        monitor_device_id: myDeviceId,
-                        command_type: 'inventory_update',
-                        status: 'pending',
-                        payload: {
-                            action: 'update_customer_balance',
-                            commandId,
-                            customerId: customer.id,
-                            customerCode: customer.code,
+            const { error: cmdErr } = await supabaseCloud
+                .from('supervisor_commands')
+                .insert({
+                    id: commandId,
+                    primary_device_id: targetPrimary,
+                    monitor_device_id: myDeviceId,
+                    command_type: 'inventory_update',
+                    status: 'pending',
+                    payload: {
+                        action: 'update_customer_balance',
+                        commandId,
+                        customerId: customer.id,
+                        customerCode: customer.code,
+                        deuda: 0,
+                        favor: 0,
+                        customer: {
+                            id: customer.id,
+                            code: customer.code,
                             deuda: 0,
                             favor: 0,
-                            customer: {
-                                id: customer.id,
-                                code: customer.code,
-                                deuda: 0,
-                                favor: 0,
-                                casheaDeuda: 0
-                            },
-                            supervisorId: supervisorUser?.id || null,
-                            supervisorName: supervisorUser?.nombre || 'Supervisor',
-                            supervisorRole: supervisorUser?.rol || 'SUPERVISOR',
-                            reason: `Reinicio de saldo a $0.00 desde Monitor para ${customer.name || customer.code}`
-                        }
-                    });
+                            casheaDeuda: 0,
+                            isExplicitHighAmount: false,
+                            highAmountApproval: null
+                        },
+                        supervisorId: supervisorUser?.id || null,
+                        supervisorName: supervisorUser?.nombre || 'Supervisor',
+                        supervisorRole: supervisorUser?.rol || 'SUPERVISOR',
+                        reason: trimmedReason
+                    }
+                });
 
-                if (cmdErr) throw cmdErr;
-            }
+            if (cmdErr) throw cmdErr;
 
             // El Supervisor es una vista: solo la caja principal escribe el saldo canónico.
-            toast && toast('Reinicio enviado; esperando confirmación de la caja.', 'info');
+            toast && toast('Reinicio a $0 enviado; esperando confirmación de la caja.', 'info');
             setResetModalCustomer(null);
+            setResetReason('');
             window.dispatchEvent(new CustomEvent('supervisor_sync_requested'));
             return;
 
@@ -358,6 +369,74 @@ export default function MonitorDeudasTab({
             toast && toast('Error al reiniciar saldo del cliente', 'error');
         } finally {
             setIsResetting(false);
+        }
+    };
+
+    // Eliminar cliente desde el Monitor de Supervisión (con motivo obligatorio)
+    const handleConfirmDeleteCustomer = async () => {
+        const customer = deleteModalCustomer;
+        if (!customer) return;
+        const trimmedReason = deleteReason.trim();
+        const toast = propShowToast || defaultShowToast;
+        const hasBalance = (Number(customer.deuda) || 0) > 0.009 || (Number(customer.favor) || 0) > 0.009;
+        if (trimmedReason.length < 3) {
+            toast && toast('Escribe el motivo de la eliminación (mínimo 3 caracteres).', 'error');
+            return;
+        }
+        if (hasBalance && !deleteForceConfirmed) {
+            toast && toast('Confirma que deseas eliminar un cliente con saldo pendiente.', 'error');
+            return;
+        }
+        triggerHaptic && triggerHaptic();
+        setIsDeletingCustomer(true);
+
+        const targetPrimary = pairedDeviceId || (typeof localStorage !== 'undefined' ? localStorage.getItem('dj_paired_device_id') : null);
+        const myDeviceId = typeof localStorage !== 'undefined' ? localStorage.getItem('dj_device_id') : null;
+
+        if (!supabaseCloud || !targetPrimary || !myDeviceId) {
+            toast('Falta la conexión, la caja emparejada o la identidad del Supervisor.', 'error');
+            setIsDeletingCustomer(false);
+            return;
+        }
+
+        try {
+            const commandId = typeof createSupervisorCommandId === 'function' ? createSupervisorCommandId() : crypto.randomUUID();
+            const { error: cmdErr } = await supabaseCloud
+                .from('supervisor_commands')
+                .insert({
+                    id: commandId,
+                    primary_device_id: targetPrimary,
+                    monitor_device_id: myDeviceId,
+                    command_type: 'inventory_update',
+                    status: 'pending',
+                    payload: {
+                        action: 'delete_customer',
+                        commandId,
+                        customerId: customer.id,
+                        customerCode: customer.code,
+                        force: hasBalance ? true : false,
+                        supervisorId: supervisorUser?.id || null,
+                        supervisorName: supervisorUser?.nombre || 'Supervisor',
+                        supervisorRole: supervisorUser?.rol || 'SUPERVISOR',
+                        reason: trimmedReason
+                    }
+                });
+
+            if (cmdErr) throw cmdErr;
+
+            toast && toast('Eliminación enviada a la caja; esperando confirmación.', 'info');
+            if (selectedCustomerForHistory?.id === customer.id) {
+                setSelectedCustomerForHistory(null);
+            }
+            setDeleteModalCustomer(null);
+            setDeleteReason('');
+            setDeleteForceConfirmed(false);
+            window.dispatchEvent(new CustomEvent('supervisor_sync_requested'));
+        } catch (err) {
+            console.error('[MonitorDeudasTab] Error al eliminar cliente:', err);
+            toast && toast('Error al eliminar cliente', 'error');
+        } finally {
+            setIsDeletingCustomer(false);
         }
     };
 
@@ -860,6 +939,37 @@ export default function MonitorDeudasTab({
                                                     <BookOpen size={12} />
                                                     <span>Historial</span>
                                                 </button>
+                                                {pairedDeviceId && (
+                                                    <>
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => {
+                                                                triggerHaptic();
+                                                                setResetReason('');
+                                                                setResetModalCustomer(c);
+                                                            }}
+                                                            title="Colocar saldo en $0 con motivo"
+                                                            className="px-2.5 py-1.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300 text-[11px] font-bold flex items-center gap-1 transition-all cursor-pointer"
+                                                        >
+                                                            <RotateCcw size={12} />
+                                                            <span>Poner en $0</span>
+                                                        </button>
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => {
+                                                                triggerHaptic();
+                                                                setDeleteReason('');
+                                                                setDeleteForceConfirmed(false);
+                                                                setDeleteModalCustomer(c);
+                                                            }}
+                                                            title="Eliminar cliente"
+                                                            className="px-2.5 py-1.5 rounded-xl bg-red-50 dark:bg-red-950/40 text-red-600 dark:text-red-400 text-[11px] font-bold flex items-center gap-1 transition-all cursor-pointer"
+                                                        >
+                                                            <Trash2 size={12} />
+                                                            <span>Eliminar</span>
+                                                        </button>
+                                                    </>
+                                                )}
                                             </div>
 
                                             <button
@@ -1071,14 +1181,31 @@ export default function MonitorDeudasTab({
                                                             type="button"
                                                             onClick={() => {
                                                                 triggerHaptic();
+                                                                setResetReason('');
                                                                 setResetModalCustomer(c);
                                                             }}
-                                                            title="Reiniciar saldo a $0 (Modo Supervisor)"
+                                                            title="Colocar saldo en $0 con motivo (Modo Supervisor)"
                                                             className="px-2.5 py-1 rounded-xl bg-amber-50 dark:bg-amber-950/40 hover:bg-amber-100 dark:hover:bg-amber-900/40 text-[11px] font-bold text-amber-700 dark:text-amber-300 flex items-center gap-1 transition-colors cursor-pointer"
                                                         >
                                                             <RotateCcw size={12} className="text-amber-600 dark:text-amber-400" />
-                                                            <span>Ajustar $0</span>
+                                                            <span>Poner en $0</span>
                                                         </button>
+                                                        {pairedDeviceId && (
+                                                            <button
+                                                                type="button"
+                                                                onClick={() => {
+                                                                    triggerHaptic();
+                                                                    setDeleteReason('');
+                                                                    setDeleteForceConfirmed(false);
+                                                                    setDeleteModalCustomer(c);
+                                                                }}
+                                                                title="Eliminar cliente (Modo Supervisor)"
+                                                                className="px-2.5 py-1 rounded-xl bg-red-50 dark:bg-red-950/40 hover:bg-red-100 dark:hover:bg-red-900/40 text-[11px] font-bold text-red-600 dark:text-red-400 flex items-center gap-1 transition-colors cursor-pointer"
+                                                            >
+                                                                <Trash2 size={12} />
+                                                                <span>Eliminar</span>
+                                                            </button>
+                                                        )}
                                                     </div>
                                                 </td>
                                             </tr>
@@ -1186,13 +1313,29 @@ export default function MonitorDeudasTab({
                                     type="button"
                                     onClick={() => {
                                         triggerHaptic();
+                                        setResetReason('');
                                         setResetModalCustomer(selectedCustomerForHistory);
                                     }}
                                     className="px-2.5 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-white text-[11px] font-bold flex items-center gap-1 shadow-sm shadow-amber-500/20 transition-all cursor-pointer"
                                 >
                                     <RotateCcw size={12} />
-                                    <span>Reiniciar $0</span>
+                                    <span>Poner en $0</span>
                                 </button>
+                                {pairedDeviceId && (
+                                    <button
+                                        type="button"
+                                        onClick={() => {
+                                            triggerHaptic();
+                                            setDeleteReason('');
+                                            setDeleteForceConfirmed(false);
+                                            setDeleteModalCustomer(selectedCustomerForHistory);
+                                        }}
+                                        title="Eliminar cliente"
+                                        className="p-2 rounded-xl bg-red-50 dark:bg-red-950/40 hover:bg-red-100 dark:hover:bg-red-900/40 text-red-600 dark:text-red-400 transition-colors cursor-pointer"
+                                    >
+                                        <Trash2 size={14} />
+                                    </button>
+                                )}
                                 <button
                                     onClick={() => setSelectedCustomerForHistory(null)}
                                     className="p-2 text-slate-400 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-full transition-colors cursor-pointer"
@@ -1339,22 +1482,37 @@ export default function MonitorDeudasTab({
                             </div>
                         </div>
 
+                        <div className="space-y-1.5">
+                            <label htmlFor="reset-balance-reason" className="block text-xs font-bold text-slate-600 dark:text-slate-300">
+                                Motivo del ajuste a $0 <span className="text-red-500">*</span>
+                            </label>
+                            <textarea
+                                id="reset-balance-reason"
+                                rows={2}
+                                value={resetReason}
+                                onChange={(e) => setResetReason(e.target.value)}
+                                placeholder="Ej: Error de cobro anterior, deuda condonada, ajuste acordado..."
+                                maxLength={240}
+                                className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-xs text-slate-800 dark:text-white outline-none focus:border-amber-500 focus:ring-2 focus:ring-amber-500/20 resize-none"
+                            />
+                        </div>
+
                         <p className="text-[11px] text-slate-400 leading-relaxed">
-                            Se enviará un comando supervisor a la caja principal para actualizar permanentemente la memoria de la PDA y la nube.
+                            Se enviará un comando supervisor a la caja principal para colocar el saldo en $0.00 y registrar el motivo en auditoría.
                         </p>
 
                         <div className="flex items-center justify-end gap-2.5 pt-2">
                             <button
                                 type="button"
                                 disabled={isResetting}
-                                onClick={() => setResetModalCustomer(null)}
+                                onClick={() => { setResetModalCustomer(null); setResetReason(''); }}
                                 className="px-4 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-xs font-bold text-slate-700 dark:text-slate-200 transition-colors cursor-pointer disabled:opacity-50"
                             >
                                 Cancelar
                             </button>
                             <button
                                 type="button"
-                                disabled={isResetting}
+                                disabled={isResetting || resetReason.trim().length < 3}
                                 onClick={handleConfirmResetBalance}
                                 className="px-4 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-white text-xs font-bold flex items-center gap-1.5 shadow-sm shadow-amber-500/20 transition-all cursor-pointer disabled:opacity-50"
                             >
@@ -1374,6 +1532,105 @@ export default function MonitorDeudasTab({
                     </div>
                 </div>
             )}
+
+            {/* Modal de Confirmación: Eliminar Cliente (Modo Supervisor) */}
+            {deleteModalCustomer && (() => {
+                const delDeuda = Number(deleteModalCustomer.deuda) || 0;
+                const delFavor = Number(deleteModalCustomer.favor) || 0;
+                const hasBalance = delDeuda > 0.009 || delFavor > 0.009;
+                return (
+                    <div className="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm animate-in fade-in">
+                        <div className="bg-white dark:bg-slate-900 w-full max-w-md rounded-3xl shadow-2xl border border-slate-200 dark:border-slate-800 overflow-hidden p-5 sm:p-6 space-y-4">
+                            <div className="flex items-center gap-3">
+                                <div className="w-10 h-10 rounded-2xl bg-red-100 dark:bg-red-950/50 text-red-600 dark:text-red-400 flex items-center justify-center shrink-0">
+                                    <Trash2 size={20} />
+                                </div>
+                                <div>
+                                    <h4 className="text-base font-black text-slate-800 dark:text-white">
+                                        Eliminar Cliente
+                                    </h4>
+                                    <p className="text-xs text-slate-400">
+                                        Comando remoto de Supervisor
+                                    </p>
+                                </div>
+                            </div>
+
+                            <div className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200/60 dark:border-slate-700/60 space-y-2 text-xs">
+                                <div className="flex justify-between items-center">
+                                    <span className="text-slate-500">Cliente:</span>
+                                    <span className="font-black text-slate-800 dark:text-white capitalize">
+                                        {deleteModalCustomer.name} ({deleteModalCustomer.code || 'S/C'})
+                                    </span>
+                                </div>
+                                <div className="flex justify-between items-center">
+                                    <span className="text-slate-500">Saldo actual:</span>
+                                    <span className={`font-black font-outfit ${delDeuda > 0.009 ? 'text-red-600' : delFavor > 0.009 ? 'text-emerald-600' : 'text-slate-700 dark:text-slate-300'}`}>
+                                        {delDeuda > 0.009 ? `Deuda -$${formatUsd(delDeuda)}` : delFavor > 0.009 ? `A Favor +$${formatUsd(delFavor)}` : '$0.00'}
+                                    </span>
+                                </div>
+                            </div>
+
+                            {hasBalance && (
+                                <label className="flex items-start gap-2 rounded-2xl border border-red-200 dark:border-red-900/60 bg-red-50/70 dark:bg-red-950/30 p-3 text-xs text-red-800 dark:text-red-200 cursor-pointer">
+                                    <input
+                                        type="checkbox"
+                                        checked={deleteForceConfirmed}
+                                        onChange={(e) => setDeleteForceConfirmed(e.target.checked)}
+                                        className="mt-0.5 shrink-0"
+                                    />
+                                    <span>
+                                        Este cliente tiene saldo pendiente. Confirmo que deseo eliminarlo permanentemente de la caja.
+                                    </span>
+                                </label>
+                            )}
+
+                            <div className="space-y-1.5">
+                                <label htmlFor="delete-customer-reason" className="block text-xs font-bold text-slate-600 dark:text-slate-300">
+                                    Motivo de eliminación <span className="text-red-500">*</span>
+                                </label>
+                                <textarea
+                                    id="delete-customer-reason"
+                                    rows={2}
+                                    value={deleteReason}
+                                    onChange={(e) => setDeleteReason(e.target.value)}
+                                    placeholder="Ej: Cliente duplicado, registro de prueba, ya no compra..."
+                                    maxLength={240}
+                                    className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-xs text-slate-800 dark:text-white outline-none focus:border-red-500 focus:ring-2 focus:ring-red-500/20 resize-none"
+                                />
+                            </div>
+
+                            <div className="flex items-center justify-end gap-2.5 pt-2">
+                                <button
+                                    type="button"
+                                    disabled={isDeletingCustomer}
+                                    onClick={() => { setDeleteModalCustomer(null); setDeleteReason(''); setDeleteForceConfirmed(false); }}
+                                    className="px-4 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-xs font-bold text-slate-700 dark:text-slate-200 transition-colors cursor-pointer disabled:opacity-50"
+                                >
+                                    Cancelar
+                                </button>
+                                <button
+                                    type="button"
+                                    disabled={isDeletingCustomer || deleteReason.trim().length < 3 || (hasBalance && !deleteForceConfirmed)}
+                                    onClick={handleConfirmDeleteCustomer}
+                                    className="px-4 py-2.5 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-bold flex items-center gap-1.5 shadow-sm shadow-red-600/20 transition-all cursor-pointer disabled:opacity-50"
+                                >
+                                    {isDeletingCustomer ? (
+                                        <>
+                                            <span className="w-3.5 h-3.5 border-2 border-white border-t-transparent rounded-full animate-spin"></span>
+                                            <span>Eliminando...</span>
+                                        </>
+                                    ) : (
+                                        <>
+                                            <Trash2 size={14} />
+                                            <span>Eliminar Cliente</span>
+                                        </>
+                                    )}
+                                </button>
+                            </div>
+                        </div>
+                    </div>
+                );
+            })()}
         </div>
     );
 }

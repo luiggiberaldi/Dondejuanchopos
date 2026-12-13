@@ -5,7 +5,7 @@
  * Extraídos de OwnerMonitorView.jsx (refactor 2026-08-21).
  */
 import { Banknote, Smartphone, CreditCard, DollarSign, Wallet, Coins, Clock, RotateCcw } from 'lucide-react';
-import { getPaymentLabel, toTitleCase } from '../config/paymentMethods';
+import { getPaymentLabel, isRawCustomMethodId, toTitleCase } from '../config/paymentMethods';
 import { getChangeLedger } from './changeLedger';
 import { calculatePricing } from './productProcessor';
 import { mulR, round2 } from './dinero';
@@ -50,7 +50,7 @@ export function getFormattedPaymentMethod(sale) {
     if (Array.isArray(sale.payments) && sale.payments.length > 0) {
         baseLabel = sale.payments.map(p => {
             const mId = (p.methodId || p.metodoPago || p.id || '').toLowerCase();
-            let label = p.methodLabel || getPaymentLabel(mId);
+            let label = getPaymentLabel(mId, p.methodLabel);
             if (mId === 'efectivo_usd' || mId === 'efectivo usd') label = 'Efectivo ($)';
             else if (mId === 'efectivo_bs' || mId === 'efectivo bs' || mId === 'efectivo') label = 'Efectivo (Bs)';
             else if (mId === 'efectivo_cop' || mId === 'efectivo cop') label = 'Efectivo (COP)';
@@ -195,6 +195,7 @@ export function getCustomerMovementPaymentInfo(sale) {
     const rawLabel = p?.methodLabel || sale.paymentMethod || '';
 
     // Etiqueta normalizada
+    const isRawCustomLabel = isRawCustomMethodId(rawLabel) || rawLabel.startsWith('custom_');
     let methodLabel;
     if (rawId === 'efectivo_bs' || rawId === 'efectivo bs' || rawId === 'efectivo') {
         methodLabel = 'Efectivo (Bs)';
@@ -206,7 +207,16 @@ export function getCustomerMovementPaymentInfo(sale) {
         methodLabel = 'Pago Móvil';
     } else if (rawId === 'punto_venta' || rawId === 'punto_de_venta' || rawId === 'punto venta') {
         methodLabel = 'Punto de Venta';
-    } else if (rawLabel && rawLabel !== rawId) {
+    } else if (rawId && isRawCustomMethodId(rawId)) {
+        const catalogLabel = getPaymentLabel(rawId);
+        if (catalogLabel && catalogLabel !== 'Metodo Personalizado') {
+            methodLabel = catalogLabel;
+        } else if (rawLabel && rawLabel !== rawId && !isRawCustomLabel) {
+            methodLabel = rawLabel;
+        } else {
+            methodLabel = catalogLabel || 'Metodo Personalizado';
+        }
+    } else if (rawLabel && rawLabel !== rawId && !isRawCustomLabel) {
         methodLabel = rawLabel;
     } else if (rawId) {
         methodLabel = getPaymentLabel(rawId) || toTitleCase(rawId);

@@ -1,10 +1,11 @@
 import { procesarImpactoCliente } from './financialLogic';
 import { CurrencyService } from '../services/CurrencyService';
 import { divR, mulR, round2 } from './dinero';
+import { getPaymentLabel, isRawCustomMethodId } from '../config/paymentMethods';
 
 export function buildSupervisorCustomerTransaction({
     customer, type, amount, currency, bcvRate, tasaCop = 0, copEnabled = false,
-    paymentMethod = null, actor = {}, commandId, recordId, timestamp = new Date().toISOString(),
+    paymentMethod = null, paymentMethodLabel = null, actor = {}, commandId, recordId, timestamp = new Date().toISOString(),
     isExplicitHighAmount = false,
 }) {
     if (!customer?.id) throw new Error('Cliente inválido.');
@@ -32,6 +33,16 @@ export function buildSupervisorCustomerTransaction({
 
     const isCredit = type === 'CREDITO';
     const name = String(customer.name || customer.nombre || 'Cliente');
+    const cleanedExplicitLabel = typeof paymentMethodLabel === 'string' ? paymentMethodLabel.trim() : '';
+    const resolvedMethodLabel = !isCredit
+        ? (
+            (cleanedExplicitLabel && !cleanedExplicitLabel.startsWith('custom_') && !(isRawCustomMethodId && isRawCustomMethodId(cleanedExplicitLabel)))
+                ? cleanedExplicitLabel
+                : (typeof getPaymentLabel === 'function'
+                    ? getPaymentLabel(paymentMethod, cleanedExplicitLabel)
+                    : String(paymentMethod).replace(/_/g, ' '))
+        )
+        : null;
     const record = {
         id: recordId,
         customerTransactionId: commandId,
@@ -59,7 +70,7 @@ export function buildSupervisorCustomerTransaction({
         ...(isCredit ? { fiadoUsd: amountUsd, vueltoParaMonedero: 0 } : {
             paymentMethod,
             payments: [{ methodId: paymentMethod, amount: rawAmount, currency, amountUsd,
-                amountBs: currency === 'BS' ? rawAmount : mulR(amountUsd, rate), methodLabel: String(paymentMethod).replace('_', ' ') }],
+                amountBs: currency === 'BS' ? rawAmount : mulR(amountUsd, rate), methodLabel: resolvedMethodLabel }],
             vueltoParaMonedero: amountUsd,
         }),
         items: [{ name: isCredit ? `Crédito manual: ${name}` : `Abono de deuda: ${name}`,
@@ -101,5 +112,20 @@ export function applySupervisorCustomerTransaction(customer, payload) {
     if ((Number(updated.deuda) > 2500 || Number(updated.favor) > 300) && payload.isExplicitHighAmount !== true) {
         throw new Error('El saldo resultante supera el límite de seguridad.');
     }
-    return updated;
+    const approvedAt = payload.record?.timestamp || new Date().toISOString();
+    const isExplicit = payload.isExplicitHighAmount === true;
+    return {
+        ...updated,
+        isExplicitHighAmount: isExplicit,
+        highAmountApproval: isExplicit ? {
+            favor: updated.favor,
+            deuda: updated.deuda,
+            amountUsd: amount,
+            requestedAmount: payload.rawAmount ?? amount,
+            currency: payload.currency || 'USD',
+            actorId: payload.supervisorId || null,
+            approvedAt,
+            operationId: payload.operationId || payload.commandId || null,
+        } : null,
+    };
 }

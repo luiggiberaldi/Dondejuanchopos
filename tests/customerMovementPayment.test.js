@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { Banknote, Smartphone, CreditCard, DollarSign, Wallet } from 'lucide-react';
-import { getCustomerMovementPaymentInfo } from '../src/utils/monitorSaleFormat';
+import { getCustomerMovementPaymentInfo, getFormattedPaymentMethod } from '../src/utils/monitorSaleFormat';
+import { refreshPaymentMethodsCache } from '../src/config/paymentMethods';
 
 // ── Fixtures de cobros reales (sacados de Doc 60 de producción) ──
 
@@ -160,6 +161,31 @@ describe('getCustomerMovementPaymentInfo', () => {
         expect(r.methodLabel).toBe('Transferencia / Pago Directo al Dueño');
         expect(r.Icon).not.toBeNull();
         expect(r.paymentSummaryLine).toContain('15.000');
+    });
+
+    it('resuelve custom_timestamp con methodLabel legacy "custom 1783878638542" al nombre real del catálogo', async () => {
+        await refreshPaymentMethodsCache([
+            { id: 'custom_1783878638542', label: 'Transferencia', currency: 'BS', isFactory: false },
+        ]);
+        const legacyCustomCobro = {
+            id: 'cobro-custom-legacy',
+            tipo: 'COBRO_DEUDA',
+            totalUsd: 810.74,
+            totalBs: 761544,
+            paymentMethod: 'custom_1783878638542',
+            payments: [{
+                methodId: 'custom_1783878638542',
+                methodLabel: 'custom 1783878638542',
+                currency: 'BS',
+                amount: 761544,
+                amountBs: 761544,
+                amountUsd: 810.74,
+            }],
+        };
+        const info = getCustomerMovementPaymentInfo(legacyCustomCobro);
+        expect(info.methodLabel).toBe('Transferencia');
+        expect(getFormattedPaymentMethod(legacyCustomCobro)).toBe('Transferencia');
+        await refreshPaymentMethodsCache([]);
     });
 
     // GAP-2: operatorName null cuando no existe

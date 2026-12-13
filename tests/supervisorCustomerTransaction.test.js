@@ -4,9 +4,13 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import SupervisorCustomerTransactionModal from '../src/components/Monitor/SupervisorCustomerTransactionModal';
 import { getActivePaymentMethods } from '../src/config/paymentMethods';
 
-vi.mock('../src/config/paymentMethods', () => ({ getActivePaymentMethods: vi.fn() }));
+vi.mock('../src/config/paymentMethods', async (importOriginal) => {
+    const actual = await importOriginal();
+    return { ...actual, getActivePaymentMethods: vi.fn() };
+});
 import { buildSupervisorCustomerTransaction, applySupervisorCustomerTransaction } from '../src/utils/supervisorCustomerTransaction';
 import { queueSupervisorCustomerTransaction } from '../src/utils/supervisorCustomerCommandQueue';
+import { validateCustomerSyncPayload } from '../src/utils/customerSyncGuard';
 
 const customer = { id: 'customer-1', code: 'CLI-00001', name: 'Ana', deuda: 10, favor: 0 };
 
@@ -36,6 +40,27 @@ describe('Supervisor customer transactions', () => {
         fireEvent.click(screen.getByRole('option', { name: 'Efectivo en Dólares' }));
         expect(screen.queryByRole('listbox')).toBeNull();
         expect(screen.getByRole('button', { name: 'Método de pago' }).textContent).toContain('Efectivo en Dólares');
+    });
+
+    it('persists the human-readable label for custom payment methods instead of custom_timestamp', async () => {
+        getActivePaymentMethods.mockResolvedValue([
+            { id: 'custom_1783878638542', label: 'Transferencia', currency: 'BS', isEnabled: true },
+        ]);
+        const onSubmit = vi.fn().mockResolvedValue(undefined);
+        render(React.createElement(SupervisorCustomerTransactionModal, {
+            customer, type: 'ABONO', bcvRate: 100, tasaCop: 0, copEnabled: false,
+            onClose: vi.fn(), onSubmit,
+        }));
+        await waitFor(() => expect(getActivePaymentMethods).toHaveBeenCalled());
+        fireEvent.click(screen.getByRole('button', { name: 'BS' }));
+        fireEvent.change(screen.getByRole('spinbutton'), { target: { value: '500' } });
+        fireEvent.click(screen.getByRole('button', { name: 'Método de pago' }));
+        fireEvent.click(screen.getByRole('option', { name: 'Transferencia' }));
+        fireEvent.submit(screen.getByRole('form', { name: 'Registrar abono' }));
+        await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1));
+        const submitted = onSubmit.mock.calls[0][0];
+        expect(submitted.paymentMethod).toBe('custom_1783878638542');
+        expect(submitted.record.payments[0].methodLabel).toBe('Transferencia');
     });
 
     it('builds an auditable abono and applies it once to the current customer balance', () => {
@@ -72,6 +97,25 @@ describe('Supervisor customer transactions', () => {
         expect(command.commandId).toBe('command-1');
         expect(command.record.id).toBe('record-1');
         expect(command.record.customerTransactionId).toBe(command.operationId);
+        const updated = applySupervisorCustomerTransaction(customer, command);
+        expect(updated.favor).toBe(991);
+        expect(updated.isExplicitHighAmount).toBe(true);
+        expect(updated.highAmountApproval).toMatchObject({ favor: 991, deuda: 0 });
+        expect(validateCustomerSyncPayload([updated]).valid).toBe(true);
+    });
+
+    it('fills exact full debt in BS when clicking Saldar deuda completa', async () => {
+        getActivePaymentMethods.mockResolvedValue([
+            { id: 'pago_movil', label: 'Pago Móvil', currency: 'BS', isEnabled: true },
+        ]);
+        render(React.createElement(SupervisorCustomerTransactionModal, {
+            customer: { ...customer, deuda: 7.51 }, type: 'ABONO', bcvRate: 1000, tasaCop: 0, copEnabled: false,
+            onClose: vi.fn(), onSubmit: vi.fn(),
+        }));
+        await waitFor(() => expect(getActivePaymentMethods).toHaveBeenCalled());
+        fireEvent.click(screen.getByRole('button', { name: 'BS' }));
+        fireEvent.click(screen.getByRole('button', { name: 'Saldar deuda completa' }));
+        expect(screen.getByRole('spinbutton').value).toBe('7510.00');
     });
 
     it('reports duplicate delivery only when the stored envelope is identical', async () => {

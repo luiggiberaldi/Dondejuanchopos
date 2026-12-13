@@ -384,11 +384,15 @@ export function useSupervisorCommands(deviceId) {
                                     const rawDeuda = deuda !== undefined ? Number(deuda) : (customer?.deuda !== undefined ? Number(customer.deuda) : c.deuda);
                                     const rawFavor = favor !== undefined ? Number(favor) : (customer?.favor !== undefined ? Number(customer.favor) : c.favor);
                                     const saldoNeto = subR(rawFavor, rawDeuda);
+                                    const nextFavor = saldoNeto > 0 ? round2(saldoNeto) : 0;
+                                    const nextDeuda = saldoNeto < 0 ? round2(Math.abs(saldoNeto)) : 0;
+                                    const withinNormalLimits = nextFavor <= 300 && nextDeuda <= 2500;
                                     return {
                                         ...c,
                                         ...(customer || {}),
-                                        favor: saldoNeto > 0 ? round2(saldoNeto) : 0,
-                                        deuda: saldoNeto < 0 ? round2(Math.abs(saldoNeto)) : 0,
+                                        favor: nextFavor,
+                                        deuda: nextDeuda,
+                                        ...(withinNormalLimits ? { isExplicitHighAmount: false, highAmountApproval: null } : {}),
                                         updatedAt: new Date().toISOString()
                                     };
                                 }
@@ -437,6 +441,16 @@ export function useSupervisorCommands(deviceId) {
                             }
                             window.dispatchEvent(new CustomEvent('app_storage_update', { detail: { key: 'bodega_customers_v1', value: savedCustomers } }));
                             await pushCloudSync('bodega_customers_v1', savedCustomers, true);
+                            if (command.payload?.reason) {
+                                const targetCust = savedCustomers.find(c => (customerId && c.id === customerId) || (customerCode && c.code === customerCode));
+                                await logEvent(
+                                    'CLIENTE',
+                                    action === 'update_customer_balance' ? 'SALDO_AJUSTADO_SUPERVISOR' : 'CLIENTE_ACTUALIZADO_SUPERVISOR',
+                                    `${targetCust?.name || customerCode || customerId}: ${String(command.payload.reason).trim().slice(0, 240)}`,
+                                    { id: command.payload?.supervisorId || command.monitor_device_id, nombre: command.payload?.supervisorName || 'Supervisor', rol: command.payload?.supervisorRole || 'SUPERVISOR' },
+                                    { commandId: command.id, customerId, customerCode, deuda, favor, reason: command.payload.reason, deviceId: command.monitor_device_id }
+                                );
+                            }
                         } else {
                             await updateCommandStatus(command.id, 'failed', 'Cliente no encontrado en la caja');
                         }
@@ -456,6 +470,7 @@ export function useSupervisorCommands(deviceId) {
                         const { withLock } = await import('../utils/withLock');
 
                         let deleted = false;
+                        let deletedCustomerInfo = null;
                         await withLock('pos_write_lock', async () => {
                             const customers = await storageService.getItem('bodega_customers_v1', []) || [];
                             const target = customers.find(c =>
@@ -466,6 +481,7 @@ export function useSupervisorCommands(deviceId) {
                             // Blindaje: no borrar un cliente con saldo pendiente sin force.
                             const tieneSaldo = (Number(target.deuda) || 0) > 0 || (Number(target.favor) || 0) > 0;
                             if (tieneSaldo && !force) return; // deleted = false → "con saldo"
+                            deletedCustomerInfo = { id: target.id, code: target.code, name: target.name, deuda: target.deuda || 0, favor: target.favor || 0 };
                             const newCustomers = customers.filter(c => c !== target);
                             await storageService.setItem('bodega_customers_v1', newCustomers);
                             deleted = true;
@@ -480,6 +496,13 @@ export function useSupervisorCommands(deviceId) {
                             if (!(await updateCommandStatus(command.id, 'applied'))) {
                                 recordUnconfirmedCommand(command, 'La eliminación ya está aplicada en la caja.');
                             }
+                            await logEvent(
+                                'CLIENTE',
+                                'CLIENTE_ELIMINADO_SUPERVISOR',
+                                `Eliminación de ${deletedCustomerInfo?.name || customerCode || customerId}${command.payload?.reason ? ` — Motivo: ${String(command.payload.reason).trim().slice(0, 240)}` : ''}`,
+                                { id: command.payload?.supervisorId || command.monitor_device_id, nombre: command.payload?.supervisorName || 'Supervisor', rol: command.payload?.supervisorRole || 'SUPERVISOR' },
+                                { commandId: command.id, customer: deletedCustomerInfo, force: Boolean(force), reason: command.payload?.reason || null, deviceId: command.monitor_device_id }
+                            );
                         } else {
                             const customers = await (async () => {
                                 const { storageService } = await import('../utils/storageService');

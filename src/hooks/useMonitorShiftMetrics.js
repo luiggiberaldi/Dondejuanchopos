@@ -15,7 +15,7 @@ import { FinancialEngine } from '../core/FinancialEngine';
 import { calculateSupervisorChangeMetrics, calculateSupervisorOutflowMetrics } from '../utils/supervisorShiftMetrics';
 import { round2 } from '../utils/dinero';
 import { getEffectiveSaleTotalBs, getSaleChangeDetails } from '../utils/monitorSaleFormat';
-import { getPaymentLabel, toTitleCase } from '../config/paymentMethods';
+import { getPaymentLabel, refreshPaymentMethodsCache, toTitleCase } from '../config/paymentMethods';
 import { createSupervisorCommandId } from '../utils/supervisorCommandModel';
 import { normalizeHistoricalSale } from '../utils/salesMerge';
 
@@ -38,10 +38,34 @@ export function useMonitorShiftMetrics({
 
     // ── TURNO ACTIVO & ESTADO DE CAJA ──
     const [nowTick, setNowTick] = useState(() => Date.now());
+    const [paymentMethodsVersion, setPaymentMethodsVersion] = useState(0);
 
     useEffect(() => {
         const timer = setInterval(() => setNowTick(Date.now()), 30000);
         return () => clearInterval(timer);
+    }, []);
+
+    useEffect(() => {
+        let active = true;
+        const reloadMethods = async () => {
+            await refreshPaymentMethodsCache();
+            if (active) setPaymentMethodsVersion(v => v + 1);
+        };
+        reloadMethods();
+        const handleStorageUpdate = (event) => {
+            const key = event?.detail?.key;
+            if (!key || key === 'bodega_payment_methods_v1') {
+                reloadMethods();
+            }
+        };
+        if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+            window.addEventListener('app_storage_update', handleStorageUpdate);
+            return () => {
+                active = false;
+                window.removeEventListener('app_storage_update', handleStorageUpdate);
+            };
+        }
+        return () => { active = false; };
     }, []);
 
     // Apertura de caja del turno activo
@@ -321,7 +345,7 @@ export function useMonitorShiftMetrics({
                     if (p.methodId === 'fiado' || p.methodId === 'cashea' || p.methodId === 'autoconsumo') return;
                     const methodId = p.methodId || 'efectivo_bs';
                     if (!breakdown[methodId]) {
-                        const label = p.methodLabel || getPaymentLabel(methodId) || toTitleCase(methodId.replace(/_/g, ' '));
+                        const label = getPaymentLabel(methodId, p.methodLabel) || toTitleCase(methodId.replace(/_/g, ' '));
                         breakdown[methodId] = { totalUsd: 0, totalBs: 0, count: 0, label, currency: p.currency || 'BS' };
                     }
                     breakdown[methodId].totalUsd += p.amountUsd || 0;
@@ -386,7 +410,7 @@ export function useMonitorShiftMetrics({
                 if (!a.isChange && b.isChange) return -1;
                 return b.totalUsd - a.totalUsd;
             });
-    }, [sales, activeShiftApertura, effectiveRate, bcvRate]);
+    }, [sales, activeShiftApertura, effectiveRate, bcvRate, paymentMethodsVersion]);
 
     const activeShiftChangeMetrics = useMemo(() => (
         calculateSupervisorChangeMetrics(
@@ -691,7 +715,7 @@ export function useMonitorShiftMetrics({
                         if (p.methodId === 'fiado' || p.methodId === 'cashea') return;
                         const mId = p.methodId || 'efectivo_bs';
                         if (!breakdown[mId]) {
-                            breakdown[mId] = { totalUsd: 0, totalBs: 0, count: 0, label: p.methodLabel || getPaymentLabel(mId), currency: p.currency || 'BS' };
+                            breakdown[mId] = { totalUsd: 0, totalBs: 0, count: 0, label: getPaymentLabel(mId, p.methodLabel), currency: p.currency || 'BS' };
                         }
                         breakdown[mId].totalUsd += p.amountUsd || 0;
                         breakdown[mId].totalBs += p.amountBs || 0;
@@ -751,7 +775,7 @@ export function useMonitorShiftMetrics({
 
         // Retornar orden descendente (el más reciente primero)
         return sortedAsc.sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
-    }, [sales]);
+    }, [sales, paymentMethodsVersion]);
 
     // Establecer primer cierre por defecto si cambia la lista
     useEffect(() => {
