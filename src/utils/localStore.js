@@ -703,6 +703,15 @@ export const localStore = {
     },
     setItem(key, value, options = {}) {
         assertKey(key); touchedKeys.add(key);
+        // PERF: `bodega_autobackup_v1` es un snapshot local de emergencia (~20-30 MB)
+        // que agrupa copias ya leídas de IDB y nunca participa en transacciones
+        // multiclave ni en sync_documents. Escribirlo directo en localforage evita
+        // retener el lock global `bodega_storage_v1` y congelar cobros ~8s cada 30 min.
+        if (key === 'bodega_autobackup_v1' && value !== null && !options.prepare) {
+            return localforage.setItem(key, value).then(() => {
+                notify(options.onPersisted, key, value, true);
+            });
+        }
         return serialize(key, async () => {
             options.assertCurrent?.();
             // No permitir que una sobreescritura oculte un sobre corrupto.

@@ -77,19 +77,19 @@ describe('IntercomModal', () => {
         const chat = renderChat({
             messages: [{ id: 'm1', sender_device_id: 'pos-1', sender_name: 'Caja', message: 'Hola', created_at: '2026-10-10T10:00:00Z' }],
         });
-        fireEvent.click(screen.getByRole('button', { name: 'Borrar mensajes' }));
+        fireEvent.click(screen.getByRole('button', { name: 'Borrar todos los mensajes' }));
         expect(chat.clearConversation).not.toHaveBeenCalled();
         fireEvent.click(screen.getByRole('button', { name: 'Cancelar' }));
         expect(chat.clearConversation).not.toHaveBeenCalled();
 
-        fireEvent.click(screen.getByRole('button', { name: 'Borrar mensajes' }));
-        fireEvent.click(screen.getByRole('button', { name: 'Borrar' }));
+        fireEvent.click(screen.getByRole('button', { name: 'Borrar todos los mensajes' }));
+        fireEvent.click(screen.getByRole('button', { name: 'Borrar todo' }));
         await waitFor(() => expect(chat.clearConversation).toHaveBeenCalledTimes(1));
     });
 
     it('shows a useful error if retrying chat synchronization fails', async () => {
         const chat = renderChat({ refresh: vi.fn().mockRejectedValue(new Error('No hay conexión.')) });
-        fireEvent.click(screen.getByRole('button', { name: 'Sincronizar conversación' }));
+        fireEvent.click(screen.getByRole('button', { name: 'Actualizar mensajes' }));
         await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('No hay conexión.'));
     });
 

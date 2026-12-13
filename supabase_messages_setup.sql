@@ -44,9 +44,9 @@ CREATE INDEX IF NOT EXISTS device_push_subscriptions_primary_idx
     ON public.device_push_subscriptions (primary_device_id, revoked_at);
 
 ALTER TABLE public.device_messages ENABLE ROW LEVEL SECURITY;
-ALTER TABLE public.device_messages FORCE ROW LEVEL SECURITY;
+ALTER TABLE public.device_messages NO FORCE ROW LEVEL SECURITY;
 ALTER TABLE public.device_message_reads ENABLE ROW LEVEL SECURITY;
-ALTER TABLE public.device_message_reads FORCE ROW LEVEL SECURITY;
+ALTER TABLE public.device_message_reads NO FORCE ROW LEVEL SECURITY;
 ALTER TABLE public.device_push_subscriptions ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.device_push_subscriptions FORCE ROW LEVEL SECURITY;
 REVOKE ALL ON public.device_messages FROM PUBLIC;

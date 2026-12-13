@@ -189,8 +189,9 @@ export function useDeviceIntercom({ primaryDeviceId, deviceId, senderRole, sende
     }, [fetchLatest, fetchUnreadCount]);
 
     const clearConversation = useCallback(async () => {
-        if (!supabaseCloud || !primaryDeviceId || !deviceId) throw new Error('No hay conexión con el chat de Supabase.');
-        const { error: clearError } = await supabaseCloud.rpc(CLEAR_RPC, {
+        if (!supabaseCloud || !primaryDeviceId || !deviceId) throw new Error('Sin conexión con el servidor del chat.');
+        const hadCloudMessages = messagesRef.current.some(m => !failedMessages.some(f => f.id === m.id));
+        const { data: deletedCount, error: clearError } = await supabaseCloud.rpc(CLEAR_RPC, {
             p_primary: primaryDeviceId,
             p_device: deviceId,
         });
@@ -198,6 +199,9 @@ export function useDeviceIntercom({ primaryDeviceId, deviceId, senderRole, sende
             throw new Error('Este dispositivo ya no pertenece a un vínculo activo.');
         }
         if (clearError) throw clearError;
+        if (hadCloudMessages && typeof deletedCount === 'number' && deletedCount === 0) {
+            throw new Error('No se pudieron borrar los mensajes en el servidor. Actualiza el chat e intenta de nuevo.');
+        }
         clearTimeout(readWriteTimerRef.current);
         messagesRef.current = [];
         readCursorRef.current = null;
@@ -206,7 +210,7 @@ export function useDeviceIntercom({ primaryDeviceId, deviceId, senderRole, sende
         setUnreadCount(0);
         setFailedMessages([]);
         setError('');
-    }, [deviceId, primaryDeviceId]);
+    }, [deviceId, failedMessages, primaryDeviceId]);
 
     const deleteMessages = useCallback(async messageIds => {
         if (!messageIds?.length) return;
@@ -225,9 +229,9 @@ export function useDeviceIntercom({ primaryDeviceId, deviceId, senderRole, sende
         // 2. Borrar en la nube los que sí están en BD
         if (cloudIds.length) {
             if (!supabaseCloud || !primaryDeviceId || !deviceId) {
-                throw new Error('No hay conexión con el chat de Supabase.');
+                throw new Error('Sin conexión con el servidor del chat.');
             }
-            const { error: deleteError } = await supabaseCloud.rpc(DELETE_RPC, {
+            const { data: deletedCount, error: deleteError } = await supabaseCloud.rpc(DELETE_RPC, {
                 p_primary: primaryDeviceId,
                 p_device: deviceId,
                 p_message_ids: cloudIds,
@@ -237,9 +241,12 @@ export function useDeviceIntercom({ primaryDeviceId, deviceId, senderRole, sende
             }
             if (deleteError) {
                 if (deleteError.code === 'PGRST202' || deleteError.message?.includes('schema cache')) {
-                    throw new Error('Falta ejecutar el script SQL en Supabase para habilitar el borrado de mensajes.');
+                    throw new Error('El servidor del chat todavía no tiene habilitado el borrado de mensajes.');
                 }
                 throw deleteError;
+            }
+            if (typeof deletedCount === 'number' && deletedCount === 0) {
+                throw new Error('No se pudieron eliminar los mensajes en el servidor. Actualiza el chat e intenta de nuevo.');
             }
             // Actualizar estado local inmediatamente
             messagesRef.current = messagesRef.current.filter(m => !cloudIds.includes(m.id));
@@ -260,7 +267,7 @@ export function useDeviceIntercom({ primaryDeviceId, deviceId, senderRole, sende
     useEffect(() => {
         if (!supabaseCloud || !primaryDeviceId || !deviceId) {
             setLoading(false);
-            setError(!supabaseCloud ? 'Falta configurar Supabase Cloud.' : 'Falta el vínculo con una caja.');
+            setError(!supabaseCloud ? 'El servidor del chat no está configurado.' : 'Falta el vínculo con una caja.');
             return undefined;
         }
         const scope = `${primaryDeviceId}:${deviceId}`;

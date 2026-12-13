@@ -159,7 +159,7 @@ export default function IntercomModal({
         const timer = setTimeout(() => {
             const list = listRef.current;
             if (list) list.scrollTop = list.scrollHeight;
-            bottomRef.current?.scrollIntoView({ block: 'end' });
+            bottomRef.current?.scrollIntoView?.({ block: 'end' });
         }, 30);
         return () => clearTimeout(timer);
     }, [open, messages.length]);
@@ -270,17 +270,19 @@ export default function IntercomModal({
                         <h2 id="intercom-title" className="text-lg font-black">Intercomunicador</h2>
                         <p className={`text-xs ${muted}`}>{pairingAvailable ? 'Caja · Supervisores' : 'Chat de texto'}</p>
                     </div>
-                    <div className="flex items-center gap-1">
+                    <div className="flex items-center gap-0.5">
                         <button
                             type="button"
                             onClick={() => {
                                 cancelEditing();
+                                setSendError('');
+                                setConfirmingClear(false);
                                 setSelectionMode(v => !v);
                                 setSelectedIds(new Set());
                                 setConfirmingDelete(false);
                             }}
                             disabled={!pairingAvailable || messages.length === 0}
-                            className={`rounded-full p-2 hover:bg-slate-500/10 disabled:opacity-40 transition ${
+                            className={`flex h-11 w-11 items-center justify-center rounded-full hover:bg-slate-500/10 disabled:opacity-40 transition ${
                                 selectionMode ? 'bg-indigo-500/15 text-indigo-600 dark:text-indigo-400 font-bold' : muted
                             }`}
                             aria-label={selectionMode ? 'Salir del modo selección' : 'Seleccionar mensajes'}
@@ -288,18 +290,19 @@ export default function IntercomModal({
                         >
                             <CheckSquare size={18} />
                         </button>
+                        <button type="button" onClick={retrySync} className={`flex h-11 w-11 items-center justify-center rounded-full hover:bg-slate-500/10 ${muted}`} aria-label="Actualizar mensajes" title="Actualizar mensajes"><RefreshCw size={18} /></button>
+                        <span className={`mx-1 h-5 w-px ${dark ? 'bg-slate-800' : 'bg-slate-200'}`} aria-hidden="true" />
                         <button
                             type="button"
-                            onClick={() => setConfirmingClear(true)}
+                            onClick={() => { setSendError(''); setConfirmingClear(true); }}
                             disabled={!pairingAvailable || clearing || messages.length === 0 || selectionMode}
-                            className={`rounded-full p-2 hover:bg-slate-500/10 disabled:opacity-40 ${muted}`}
+                            className={`flex h-11 w-11 items-center justify-center rounded-full hover:bg-rose-500/10 hover:text-rose-600 disabled:opacity-40 transition ${muted}`}
                             aria-label="Borrar todos los mensajes"
                             title="Borrar todos los mensajes"
                         >
                             <Trash2 size={18} />
                         </button>
-                        <button type="button" onClick={retrySync} className={`rounded-full p-2 hover:bg-slate-500/10 ${muted}`} aria-label="Sincronizar conversación" title="Sincronizar conversación"><RefreshCw size={18} /></button>
-                        <button type="button" onClick={handleClose} className={`rounded-full p-2 hover:bg-slate-500/10 ${muted}`} aria-label="Cerrar chat" title="Cerrar chat"><X size={20} /></button>
+                        <button type="button" onClick={handleClose} className={`flex h-11 w-11 items-center justify-center rounded-full hover:bg-slate-500/10 ${muted}`} aria-label="Cerrar chat" title="Cerrar chat"><X size={20} /></button>
                     </div>
                 </header>
 
@@ -338,7 +341,7 @@ export default function IntercomModal({
                     </div>
                 ) : (
                     <div className={`flex items-center justify-between border-b px-4 py-2 ${border}`}>
-                        <div className={`text-xs ${muted}`} aria-live="polite">{pushState === 'active' ? 'Notificaciones de fondo activas' : pushState === 'unsupported' ? 'Push no disponible en este navegador' : pushState === 'unconfigured' ? 'Push pendiente de configurar' : pushState === 'denied' ? 'Permiso de notificaciones denegado' : 'Notificaciones de fondo desactivadas'}</div>
+                        <div className={`text-xs ${muted}`} aria-live="polite">{pushState === 'active' ? 'Avisos con pantalla apagada activos' : pushState === 'unsupported' ? 'Avisos con pantalla apagada no disponibles aquí' : pushState === 'unconfigured' ? 'Avisos con pantalla apagada pendientes de activar' : pushState === 'denied' ? 'Permiso de avisos bloqueado en este teléfono' : 'Avisos con pantalla apagada desactivados'}</div>
                         {pushState === 'active' ? (
                             <button type="button" onClick={disablePush} disabled={pushBusy} className={`flex items-center gap-1 text-xs font-bold ${muted}`}><BellOff size={14} /> Desactivar</button>
                         ) : pushState === 'disabled' || pushState === 'denied' || pushState === 'error' ? (
@@ -368,7 +371,14 @@ export default function IntercomModal({
                 )}
 
                 {!pairingAvailable && <div className="bg-amber-50 px-4 py-3 text-xs text-amber-900 dark:bg-amber-950/40 dark:text-amber-200">Falta vincular este dispositivo a una caja para intercambiar mensajes.</div>}
-                {error && <div className="flex items-center justify-between gap-2 bg-rose-50 px-4 py-2 text-xs text-rose-700 dark:bg-rose-950/40 dark:text-rose-200"><span>{error}</span><button type="button" onClick={retrySync} aria-label="Reintentar sincronización"><RefreshCw size={15} /></button></div>}
+                {(error || sendError) && (
+                    <div role="alert" className="flex items-center justify-between gap-2 border-b border-rose-200/70 bg-rose-50 px-4 py-2 text-xs font-medium text-rose-700 dark:border-rose-900/60 dark:bg-rose-950/40 dark:text-rose-200">
+                        <span>{sendError || error}</span>
+                        <button type="button" onClick={sendError ? () => setSendError('') : retrySync} className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full hover:bg-rose-500/10" aria-label={sendError ? 'Cerrar aviso' : 'Reintentar actualización'}>
+                            {sendError ? <X size={15} /> : <RefreshCw size={15} />}
+                        </button>
+                    </div>
+                )}
 
                 <div className="relative min-h-0 flex-1 flex flex-col overflow-hidden">
                     {/* Logo de fondo cuando hay mensajes */}
@@ -576,7 +586,7 @@ export default function IntercomModal({
                                 : editingMessage ? <Check size={18} /> : <Send size={18} />}
                         </button>
                     </form>
-                    {(sendError || (draft && !validation.valid)) && <p role="alert" className="px-1 text-xs text-rose-500">{sendError || validation.reason}</p>}
+                    {draft && !validation.valid && <p role="alert" className="px-1 text-xs text-rose-500">{validation.reason}</p>}
                     <p className={`mt-1 text-center text-[10px] ${muted}`}>Solo texto · no usar para autorizar operaciones</p>
                 </div>
             </section>

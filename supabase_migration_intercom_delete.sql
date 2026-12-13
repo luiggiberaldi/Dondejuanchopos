@@ -4,6 +4,13 @@
 -- Ejecutar en: Supabase Dashboard -> SQL Editor
 -- ==============================================================================
 
+-- 0. Permitir que las funciones SECURITY DEFINER (dueño postgres) puedan ejecutar DELETE
+--    manteniendo RLS activo y REVOKE DELETE para anon/authenticated.
+ALTER TABLE public.device_messages ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.device_messages NO FORCE ROW LEVEL SECURITY;
+ALTER TABLE public.device_message_reads ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.device_message_reads NO FORCE ROW LEVEL SECURITY;
+
 -- 1. Reparar permisos de intercom_clear_conversation para el rol anon (PWA cliente)
 REVOKE ALL ON FUNCTION public.intercom_clear_conversation(TEXT, TEXT) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION public.intercom_clear_conversation(TEXT, TEXT) TO anon, authenticated, service_role, postgres;
