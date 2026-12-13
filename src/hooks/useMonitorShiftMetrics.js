@@ -949,7 +949,7 @@ export function useMonitorShiftMetrics({
 
             if (error) throw error;
 
-            showToast('🔓 Orden de reapertura de turno enviada a la caja.', 'success');
+            showToast('Orden de reapertura de turno enviada a la caja.', 'success');
         } catch (err) {
             console.error('[OwnerMonitor] Error enviando comando de reapertura:', err);
             showToast('No se pudo enviar la orden de reapertura', 'error');

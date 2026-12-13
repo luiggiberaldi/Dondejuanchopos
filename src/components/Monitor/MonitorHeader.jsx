@@ -157,7 +157,7 @@ export default function MonitorHeader({
                             ) : (
                                 <>
                                     <WifiOff size={11} className="shrink-0" />
-                                    <span>Offline</span>
+                                    <span>Sin conexión</span>
                                 </>
                             )}
                         </div>
@@ -175,7 +175,7 @@ export default function MonitorHeader({
                             }`}
                         >
                             <span className={`w-2 h-2 rounded-full shrink-0 ${isPosOnline ? 'bg-emerald-500 animate-pulse' : 'bg-white'}`} />
-                            <span>{isPosOnline ? 'Caja: En Línea' : presenceError ? 'Caja: Sin verificar' : 'Caja: Offline'}</span>
+                            <span>{isPosOnline ? 'Caja: En Línea' : presenceError ? 'Caja: Sin verificar' : 'Caja: Sin conexión'}</span>
                             {!isPosOnline && <Target size={11} className="text-white animate-pulse ml-0.5" />}
                         </div>
 
