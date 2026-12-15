@@ -488,6 +488,7 @@ export default function MonitorOverlays({ AlertTriangle, BsCongeladoAlertBanner,
                         const changes = {
                             name: p.name,
                             priceUsd: p.priceUsd,
+                            priceUsdt: p.priceUsdt ?? p.priceUsd,
                             pricingMode: p.pricingMode || 'bs_fijo',
                             forceBcv: false,
                         };
@@ -502,11 +503,19 @@ export default function MonitorOverlays({ AlertTriangle, BsCongeladoAlertBanner,
                             changes.boxPriceBsManual = boxPriceBs;
                             changes.boxPricingMode = p.boxPricingMode || 'bs_fijo';
                         }
+                        if (p.boxPriceUsd !== undefined) {
+                            changes.boxPriceUsd = p.boxPriceUsd;
+                            changes.boxPriceUsdt = p.boxPriceUsdt ?? p.boxPriceUsd;
+                        }
                         const halfBoxPriceBs = p.halfBoxPriceBs ?? p.halfBoxPriceBsManual;
                         if (halfBoxPriceBs !== undefined) {
                             changes.halfBoxPriceBs = halfBoxPriceBs;
                             changes.halfBoxPriceBsManual = halfBoxPriceBs;
                             changes.halfBoxPricingMode = p.halfBoxPricingMode || 'bs_fijo';
+                        }
+                        if (p.halfBoxPriceUsd !== undefined) {
+                            changes.halfBoxPriceUsd = p.halfBoxPriceUsd;
+                            changes.halfBoxPriceUsdt = p.halfBoxPriceUsdt ?? p.halfBoxPriceUsd;
                         }
 
                         return {
