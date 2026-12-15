@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, useMemo, Suspense, lazy } from 'react';
+import { useState, useEffect, useRef, useMemo, useCallback, Suspense, lazy } from 'react';
 import { Home, ShoppingCart, Store, Users, Download, FlaskConical, Moon, Sun, BarChart3, WifiOff, X, Settings, Clock, Layers } from 'lucide-react';
 
 import DashboardView from './views/DashboardView';
@@ -209,12 +209,12 @@ export default function App() {
 
   const toggleTheme = () => setTheme(prev => prev === 'light' ? 'dark' : 'light');
 
-  // Haptic
-  const triggerHaptic = () => {
+  // Haptic (estable para no invalidar React.memo en SalesView / CategoryBar)
+  const triggerHaptic = useCallback(() => {
     if (typeof window !== 'undefined' && window.navigator && window.navigator.vibrate) {
       window.navigator.vibrate(10);
     }
-  };
+  }, []);
 
   // Admin Panel Logic (Hidden — 10 clicks on top-left corner)
   const handleLogoClick = () => {

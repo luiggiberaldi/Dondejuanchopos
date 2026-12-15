@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from 'react';
+import { memo, useState, useEffect, useRef, useMemo } from 'react';
 import { Package, Calculator, ChevronDown, Clock, HelpCircle, Trash2, Gift, Sparkles, SlidersHorizontal } from 'lucide-react';
 import { BODEGA_CATEGORIES, getCategoryIcon, CATEGORY_COLORS } from '../../config/categories';
 import { formatCop, formatBs, getCop, getUsd } from '../../utils/calculatorUtils';
@@ -6,7 +6,7 @@ import { calculatePricing } from '../../utils/productProcessor';
 
 const PAGE_SIZE = 30;
 
-export default function CategoryBar({
+function CategoryBar({
     selectedCategory,
     setSelectedCategory,
     filteredByCategory,
@@ -20,19 +20,11 @@ export default function CategoryBar({
     tasaCop,
     effectiveRate,
     categories = [],
-    // Nuevos props:
     onClearCart,
-    onHoldCart,
-    pendingCartsCount,
-    onRestoreHold,
-    pendingCarts = [],
     onOpenHelp,
-    onOpenDeferredModal,
-    activeSessionsCount = 0,
 }) {
     const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
     const categoryScrollRef = useRef(null);
-    const [showHoldsDropdown, setShowHoldsDropdown] = useState(false);
 
     // Reset pagination when category changes
     useEffect(() => {
@@ -53,15 +45,25 @@ export default function CategoryBar({
         return () => el.removeEventListener('wheel', handler);
     }, []);
 
-    const visibleProducts = filteredByCategory.slice(0, visibleCount);
+    const visibleProducts = useMemo(
+        () => filteredByCategory.slice(0, visibleCount),
+        [filteredByCategory, visibleCount],
+    );
     const hasMore = filteredByCategory.length > visibleCount;
     const allowNegativeStock = localStorage.getItem('allow_negative_stock') === 'true';
 
-    // Fallback to static config if no categories passed from context
-    const categoryList = categories && categories.length > 0 ? categories : BODEGA_CATEGORIES;
-
-    // Filter categories that have at least one product
-    const activeCategories = categoryList.filter(cat => cat.id === 'todos' || products.some(p => p.category === cat.id));
+    // Pre-cálculo O(N) único de conteos y categorías activas (en vez de 2 bucles O(C×N) por render)
+    const { activeCategories, categoryCounts } = useMemo(() => {
+        const counts = new Map();
+        for (let i = 0; i < products.length; i++) {
+            const catId = products[i]?.category;
+            if (catId) counts.set(catId, (counts.get(catId) || 0) + 1);
+        }
+        counts.set('todos', products.length);
+        const list = categories && categories.length > 0 ? categories : BODEGA_CATEGORIES;
+        const active = list.filter((cat) => cat.id === 'todos' || (counts.get(cat.id) || 0) > 0);
+        return { activeCategories: active, categoryCounts: counts };
+    }, [products, categories]);
 
     return (
         <div className={`relative ${searchTerm.length === 0 ? 'lg:flex-1 lg:overflow-hidden lg:flex lg:flex-col lg:min-h-0' : ''}`}>
@@ -87,7 +89,7 @@ export default function CategoryBar({
                     {/* Show categories with products */}
                     {activeCategories.map(cat => {
                         const isActive = selectedCategory === cat.id;
-                        const count = products.filter(p => cat.id === 'todos' ? true : p.category === cat.id).length;
+                        const count = categoryCounts.get(cat.id) || 0;
                         const catColorClass = CATEGORY_COLORS[cat.color] || 'bg-emerald-500 text-white';
 
                         return (
@@ -296,3 +298,5 @@ export default function CategoryBar({
         </div>
     );
 }
+
+export default memo(CategoryBar);
