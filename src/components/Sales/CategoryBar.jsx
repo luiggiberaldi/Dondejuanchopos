@@ -3,6 +3,7 @@ import { Package, Calculator, ChevronDown, Clock, HelpCircle, Trash2, Gift, Spar
 import { BODEGA_CATEGORIES, getCategoryIcon, CATEGORY_COLORS } from '../../config/categories';
 import { formatCop, formatBs, getCop, getUsd } from '../../utils/calculatorUtils';
 import { calculatePricing } from '../../utils/productProcessor';
+import ProductImage from '../common/ProductImage';
 
 const PAGE_SIZE = 30;
 
@@ -190,10 +191,12 @@ function CategoryBar({
 
                                     {/* Imagen centrada */}
                                     <div className="w-full aspect-square rounded-lg bg-slate-50 dark:bg-slate-950 flex items-center justify-center mb-2 overflow-hidden relative">
-                                        {p.image
-                                            ? <img src={p.image} className="w-full h-full object-contain" alt={p.name} />
-                                            : <CatIcon size={22} className="text-slate-300" />
-                                        }
+                                        <ProductImage
+                                            src={p.image}
+                                            alt={p.name}
+                                            className="w-full h-full object-contain"
+                                            fallback={<CatIcon size={22} className="text-slate-300" />}
+                                        />
                                     </div>
 
                                     {/* Nombre: izquierda, 2 líneas */}

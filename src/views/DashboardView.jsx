@@ -1,5 +1,6 @@
 // v1.2.0: Rebrand al design system "Precios al Día" — shadow-tone-sm en cards, font-display en totales, text-accent para Bs (BCV-derived), reveal-on-scroll.
 import React, { useState, useEffect, useRef, useMemo } from 'react';
+import ProductImage from '../components/common/ProductImage';
 import { processVoidSale, isRecyclableSale } from '../utils/voidSaleProcessor';
 import { storageService } from '../utils/storageService';
 import { withLock } from '../utils/withLock';
@@ -1070,7 +1071,12 @@ export default function DashboardView({ rates, onRefreshRates, loadingRates, tri
                         {lowStockProducts.map(p => (
                             <div key={p.id} className="flex items-center gap-3">
                                 <div className="w-8 h-8 rounded-lg bg-slate-100 dark:bg-slate-800 flex items-center justify-center shrink-0 overflow-hidden">
-                                    {p.image ? <img src={p.image} className="w-full h-full object-contain" /> : <Package size={14} className="text-slate-400" />}
+                                    <ProductImage
+                                        src={p.image}
+                                        alt={p.name}
+                                        className="w-full h-full object-contain"
+                                        fallback={<Package size={14} className="text-slate-400" />}
+                                    />
                                 </div>
                                 <div className="flex-1 min-w-0">
                                     <p className="text-sm font-medium text-slate-700 dark:text-slate-200 truncate">{p.name}</p>

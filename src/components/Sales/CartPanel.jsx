@@ -1,5 +1,6 @@
 import React from 'react';
 import { ShoppingCart, Plus, Minus, X, CheckCircle, Package, Trash2, DollarSign, Percent, Search, Pause, Gift, Sliders } from 'lucide-react';
+import ProductImage from '../common/ProductImage';
 import { formatBs, formatCop, getCop, formatUsd } from '../../utils/calculatorUtils';
 import { mulR } from '../../utils/dinero';
 import { useAuthStore } from '../../hooks/store/useAuthStore';
@@ -131,15 +132,18 @@ export default function CartPanel({
                                                      ? 'bg-amber-50 dark:bg-amber-900/40 text-amber-600'
                                                      : 'bg-slate-50 dark:bg-slate-950'
                                          }`}>
-                                            {item.image ? (
-                                                <img src={item.image} alt={item.name} className="w-full h-full object-contain mix-blend-multiply dark:mix-blend-normal" />
-                                            ) : isCustomProduct ? (
-                                                <DollarSign size={20} className="sm:w-[22px] sm:h-[22px]" />
-                                            ) : item.isCombo ? (
-                                                <Gift size={20} className="text-amber-500 sm:w-[22px] sm:h-[22px]" />
-                                            ) : (
-                                                <Package size={16} className="text-slate-300 sm:w-[18px] sm:h-[18px]" />
-                                            )}
+                                            <ProductImage
+                                                src={item.image}
+                                                alt={item.name}
+                                                className="w-full h-full object-contain mix-blend-multiply dark:mix-blend-normal"
+                                                fallback={isCustomProduct ? (
+                                                    <DollarSign size={20} className="sm:w-[22px] sm:h-[22px]" />
+                                                ) : item.isCombo ? (
+                                                    <Gift size={20} className="text-amber-500 sm:w-[22px] sm:h-[22px]" />
+                                                ) : (
+                                                    <Package size={16} className="text-slate-300 sm:w-[18px] sm:h-[18px]" />
+                                                )}
+                                            />
                                         </div>
                                         <div className="flex-1 min-w-0 pr-1">
                                             <div className="mb-0.5">
@@ -288,41 +292,41 @@ export default function CartPanel({
             {/* Footer — shrink-0, always visible at bottom of flex container */}
             <div className="shrink-0 p-3 sm:p-4 bg-white dark:bg-slate-900 border-t border-slate-200 dark:border-slate-800 rounded-b-2xl sm:rounded-b-3xl space-y-2.5">
                 
-                {/* Botón de Descuento (oculto para cajeros) */}
-                {!isCajero && (
-                    <button
-                        onClick={() => { triggerHaptic && triggerHaptic(); onOpenDiscount(); }}
-                        disabled={cart.length === 0}
-                        className={`w-full py-2 sm:py-2.5 px-3 sm:px-4 rounded-xl flex items-center justify-between transition-all outline-none focus:ring-2 focus:ring-brand/50 ${discountData?.active ? 'bg-amber-100/80 dark:bg-amber-900/40 text-amber-700 dark:text-amber-400 border border-amber-200 dark:border-amber-800/60' : 'bg-slate-50 dark:bg-slate-800/50 text-slate-500 hover:text-slate-700 dark:text-slate-400 dark:hover:text-slate-200 border border-slate-200 dark:border-slate-700 disabled:opacity-50 disabled:cursor-not-allowed'}`}
-                    >
-                        <div className="flex items-center gap-2">
-                            <Percent size={15} className={discountData?.active ? 'text-amber-600 dark:text-amber-500' : ''} />
-                            <span className="text-xs font-bold">
-                                {discountData?.active ? 'Descuento Aplicado' : 'Añadir Descuento'}
+                {/* Botón de Descuento (controlado por política y PIN de Admin en DiscountModal) */}
+                <button
+                    onClick={() => { triggerHaptic && triggerHaptic(); onOpenDiscount(); }}
+                    disabled={cart.length === 0}
+                    className={`w-full py-2 sm:py-2.5 px-3 sm:px-4 rounded-xl flex items-center justify-between transition-all outline-none focus:ring-2 focus:ring-brand/50 ${discountData?.active ? 'bg-amber-100/80 dark:bg-amber-900/40 text-amber-700 dark:text-amber-400 border border-amber-200 dark:border-amber-800/60' : 'bg-slate-50 dark:bg-slate-800/50 text-slate-500 hover:text-slate-700 dark:text-slate-400 dark:hover:text-slate-200 border border-slate-200 dark:border-slate-700 disabled:opacity-50 disabled:cursor-not-allowed'}`}
+                >
+                    <div className="flex items-center gap-2 min-w-0">
+                        <Percent size={15} className={discountData?.active ? 'text-amber-600 dark:text-amber-500 shrink-0' : 'shrink-0'} />
+                        <span className="text-xs font-bold truncate">
+                            {discountData?.active
+                                ? (discountData.reasonLabel ? `Descuento · ${discountData.reasonLabel}` : 'Descuento Aplicado')
+                                : 'Añadir Descuento'}
+                        </span>
+                    </div>
+                    {discountData?.active && (
+                        <div className="flex items-center gap-2 shrink-0">
+                            <span className="text-[10px] sm:text-xs font-bold bg-amber-200 dark:bg-amber-800/80 px-2 py-0.5 rounded-md">
+                                {discountData.type === 'percentage' ? `${discountData.value}%` : 'Fijo'}
                             </span>
+                            {copEnabled && tasaCop > 0 && copPrimary ? (
+                                <>
+                                    <span className="font-black text-amber-600 dark:text-amber-400">{`-${formatCop(discountData.amountUsd * tasaCop)} COP`}</span>
+                                    <span className="text-[9px] font-medium text-amber-600/70 dark:text-amber-400/70 ml-1">-${discountData.amountUsd.toFixed(2)}</span>
+                                </>
+                            ) : (
+                                <>
+                                    <span className="font-black text-xs">{`-$${discountData.amountUsd.toFixed(2)}`}</span>
+                                    {copEnabled && tasaCop > 0 && (
+                                        <span className="text-[9px] font-medium text-amber-600/70 dark:text-amber-400/70 ml-1">-{formatCop(discountData.amountUsd * tasaCop)} COP</span>
+                                    )}
+                                </>
+                            )}
                         </div>
-                        {discountData?.active && (
-                            <div className="flex items-center gap-2">
-                                <span className="text-[10px] sm:text-xs font-bold bg-amber-200 dark:bg-amber-800/80 px-2 py-0.5 rounded-md">
-                                    {discountData.type === 'percentage' ? `${discountData.value}%` : 'Fijo'}
-                                </span>
-                                {copEnabled && tasaCop > 0 && copPrimary ? (
-                                    <>
-                                        <span className="font-black text-amber-600 dark:text-amber-400">{`-${formatCop(discountData.amountUsd * tasaCop)} COP`}</span>
-                                        <span className="text-[9px] font-medium text-amber-600/70 dark:text-amber-400/70 ml-1">-${discountData.amountUsd.toFixed(2)}</span>
-                                    </>
-                                ) : (
-                                    <>
-                                        <span className="font-black text-xs">{`-$${discountData.amountUsd.toFixed(2)}`}</span>
-                                        {copEnabled && tasaCop > 0 && (
-                                            <span className="text-[9px] font-medium text-amber-600/70 dark:text-amber-400/70 ml-1">-{formatCop(discountData.amountUsd * tasaCop)} COP</span>
-                                        )}
-                                    </>
-                                )}
-                            </div>
-                        )}
-                    </button>
-                )}
+                    )}
+                </button>
 
                 {/* Subtotal simple */}
                 <div className="flex justify-between items-center text-xs font-bold text-slate-500 px-1 pt-1">

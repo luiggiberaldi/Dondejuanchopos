@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import { Gift, Search, X, Plus, Minus, Camera, Tag, Percent, Package, CheckCircle, Sparkles, Zap, ChevronDown, ChevronUp, ChevronLeft, ChevronRight, Check, Sliders, AlertCircle, Barcode } from 'lucide-react';
 import { Modal } from '../Modal';
+import ProductImage from '../common/ProductImage';
 import ConfirmModal from '../ConfirmModal';
 import { calculateComboStock } from '../../utils/productProcessor';
 import PricingModeSelector from './PricingModeSelector';
@@ -660,7 +661,12 @@ export default function ComboFormModal({
                                                 onMouseDown={(e) => { e.preventDefault(); addProduct(p); }}
                                                 className="w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-xl hover:bg-brand-light/30 dark:hover:bg-slate-800 transition-all text-left">
                                                 <div className="w-8 h-8 bg-slate-100 dark:bg-slate-800 rounded-lg overflow-hidden shrink-0 flex items-center justify-center">
-                                                    {p.image ? <img src={p.image} className="w-full h-full object-cover" alt="" /> : <Tag size={14} className="text-slate-400" />}
+                                                    <ProductImage
+                                                        src={p.image}
+                                                        alt=""
+                                                        className="w-full h-full object-cover"
+                                                        fallback={<Tag size={14} className="text-slate-400" />}
+                                                    />
                                                 </div>
                                                 <div className="flex-1 min-w-0">
                                                     <div className="text-xs font-bold text-slate-700 dark:text-white truncate capitalize">{p.name}</div>

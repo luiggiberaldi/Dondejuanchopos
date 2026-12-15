@@ -1,5 +1,6 @@
 import React from 'react';
 import { Tag, Banknote, AlertTriangle, Box, Minus, Plus, Pencil, Trash2, Package, Layers, Clock, Printer, FileText, Gift, ChevronDown, Landmark, Zap, Sparkles } from 'lucide-react';
+import ProductImage from '../common/ProductImage';
 import { CATEGORY_COLORS, getCategoryIcon, UNITS } from '../../config/categories';
 import { formatUsd, formatBs, formatCop, smartCashRounding, getCop, getUsd, getProductEffectiveRate } from '../../utils/calculatorUtils';
 import { calculateComboStock, calculatePricing } from '../../utils/productProcessor';
@@ -233,13 +234,16 @@ ${showSecondary ? `[PRECIO SECUNDARIO]
                 <div className="absolute top-1 left-1 z-10 w-6 h-6 flex items-center justify-center bg-white/80 dark:bg-slate-900/80 rounded backdrop-blur-sm">
                     <input type="checkbox" checked={isSelected} onChange={onToggleSelect} className="w-4 h-4 rounded border-slate-300 text-brand focus:ring-brand cursor-pointer shadow-sm" />
                 </div>
-                {p.image ? (
-                    <img src={p.image} className="w-full h-full object-contain p-1" alt={p.name} loading="lazy" />
-                ) : (
-                    <div className="w-full h-full flex items-center justify-center text-slate-300 dark:text-slate-600">
-                        <Tag size={24} />
-                    </div>
-                )}
+                <ProductImage
+                    src={p.image}
+                    alt={p.name}
+                    className="w-full h-full object-contain p-1"
+                    fallback={(
+                        <div className="w-full h-full flex items-center justify-center text-slate-300 dark:text-slate-600">
+                            <Tag size={24} />
+                        </div>
+                    )}
+                />
                 {/* Category badge / selector */}
                 {p.isCombo ? (
                     <div className={`absolute top-1 left-8 text-[9px] font-black px-1.5 py-0.5 rounded flex items-center gap-0.5 shadow-xs ${

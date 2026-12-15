@@ -24,7 +24,7 @@ function formatMessageDateTime(value) {
 export function IntercomTrigger({ unreadCount, onClick, label = 'Abrir intercomunicador' }) {
     return (
         <button type="button" onClick={onClick} aria-label={label}
-            className="fixed bottom-24 right-4 z-[70] flex h-14 w-14 items-center justify-center rounded-full bg-indigo-600 text-white shadow-xl ring-4 ring-white/70 transition hover:bg-indigo-700 active:scale-95 dark:ring-slate-900/70">
+            className="fixed bottom-[calc(max(6.2rem,env(safe-area-inset-bottom)+5.7rem)+var(--dj-fab-offset,0px))] right-4 lg:bottom-6 lg:right-6 z-30 flex h-14 w-14 items-center justify-center rounded-full bg-indigo-600 text-white shadow-xl ring-4 ring-white/70 transition-all hover:bg-indigo-700 active:scale-95 dark:ring-slate-900/70">
             <MessageCircle size={24} />
             {unreadCount > 0 && <span className="absolute -right-1 -top-1 min-w-6 rounded-full bg-rose-500 px-1.5 py-0.5 text-center text-xs font-black text-white">{unreadCount > 99 ? '99+' : unreadCount}</span>}
         </button>

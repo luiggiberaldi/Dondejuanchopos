@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertTriangle, ArrowRight, Check, CheckCircle2, ChevronDown, DollarSign, FileText, Minus, Plus, Receipt, Search, ShoppingBag, UserRound, X } from 'lucide-react';
 import { Modal } from '../Modal';
+import ProductImage from '../common/ProductImage';
 import { showToast } from '../Toast';
 import { useAuthStore } from '../../hooks/store/useAuthStore';
 import { getEmployees, getEmployeePayrollSummary, registerEmployeeConsumption } from '../../services/employeeService';
@@ -481,7 +482,12 @@ export default function EmployeeConsumptionModal({
                                     return (
                                         <div key={productId} className={`flex items-center gap-3 rounded-2xl border p-3 transition-all ${quantity > 0 ? 'border-brand/40 bg-brand-light/30 dark:bg-brand/10 shadow-xs' : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900'}`}>
                                             <div className="w-10 h-10 rounded-xl bg-slate-100 dark:bg-slate-800 flex items-center justify-center shrink-0 overflow-hidden">
-                                                {product.image ? <img src={product.image} alt="" className="w-full h-full object-contain" /> : <ShoppingBag size={18} className="text-slate-400" />}
+                                                <ProductImage
+                                                    src={product.image}
+                                                    alt=""
+                                                    className="w-full h-full object-contain"
+                                                    fallback={<ShoppingBag size={18} className="text-slate-400" />}
+                                                />
                                             </div>
                                             <div className="min-w-0 flex-1">
                                                 <p className="text-xs font-black truncate">{product.name}</p>
