@@ -31,5 +31,17 @@ Build medido: `vite build` (`v1.2.4` + telemetría extendida en `src/utils/check
 
 ---
 
-## 4. Resultados Después de v1.2.5 (pendiente de T5)
-_(Se completará en la Tarea 5 con verificación post-cambios.)_
+## 4. Resultados Después de v1.2.5 (Verificación T5)
+- **Numeración atómica (`allocate_sale_number` en Supabase):**
+  - Verificación en vivo (`scripts/verify-allocate-sale-number.mjs`):
+    - Device no emparejado → rechazado (`POS_SYNC_DEVICE_NOT_REGISTERED`).
+    - Convivencia con 2 reclamos legacy en `900` → compactación SQL devolvió `902` (`claims_max = 901`, 0 duplicados).
+    - Concurrencia 5× `Promise.all` → `903, 904, 905, 906, 907` en **`305 ms` totales** (1 viaje HTTP por venta en lugar de 4).
+    - Tope anti-salto → rechazado (`POS_SALE_NUMBER_LOCAL_MAX_OUT_OF_RANGE`).
+- **UI de Ventas (`CategoryBar.jsx` + `SalesView.jsx` + `App.jsx`):**
+  - Conteos por categoría reducidos de 2 bucles `O(C×N)` a 1 solo `useMemo` con `Map` `O(N)`.
+  - Eliminadas las 7 props muertas de `<CategoryBar>`; verificado con `tests/categoryBarPerf.test.jsx` que mutaciones del carrito causan **0 re-renders** de `CategoryBar`.
+- **Imágenes y Layout (`ProductImage.jsx` + `IntercomModal.jsx`):**
+  - `<ProductImage>` conectado en las 8 vistas de venta/productos: **0 peticiones** al host muerto `oshexsmweswzbwaksvra.supabase.co`, `loading="lazy"`, `decoding="async"`, y cache de fallos `onError`.
+  - `IntercomTrigger` en `z-30` (debajo de "Ver Cesta" `z-40` y drawers/modales `z-50+`) con clase Tailwind responsive + `--dj-fab-offset: 4.75rem` cuando la barra móvil es visible y `lg:bottom-6` en escritorio.
+- **Suite de pruebas v1.2.5:** **7 archivos / 45 tests PASS**, `npm run build` en verde.
