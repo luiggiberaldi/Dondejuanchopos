@@ -222,9 +222,15 @@ export async function processSaleTransaction({
             };
         }),
         cartSubtotalUsd: cartSubtotalUsd,
-        discountType:       discountData?.type      || null,
-        discountValue:      discountData?.value     || 0,
-        discountAmountUsd:  discountData?.amountUsd || 0,
+        discountType:        discountData?.type        || null,
+        discountValue:       discountData?.value       || 0,
+        discountAmountUsd:   discountData?.amountUsd   || 0,
+        discountReason:      discountData?.reason      || null,
+        discountReasonLabel: discountData?.reasonLabel || null,
+        discountNote:        discountData?.note        || '',
+        discountAppliedBy:   discountData?.appliedBy   || null,
+        discountApprovedBy:  discountData?.approvedBy  || null,
+        discountAuthMode:    discountData?.authMode    || null,
         totalUsd:  cartTotalUsd,
         totalBs:   cartTotalBs,
         totalCop:  totals.totalCop,
@@ -376,7 +382,9 @@ export async function processSaleTransaction({
         // 1027/1113/1335, aperturas, merges dashboard/salesData/gastos), y la
         // transacción se serializa además en la capa de storage (withStorageWriteLock
         // + commit atómico). Releer dentro de la tx era redundante.
+        const tReadSales = performance.now();
         const existingSales = await storageService.getItem(SALES_KEY, []);
+        checkoutStage('readSales', performance.now() - tReadSales);
         // La reserva remota precede a la transacción física; no retiene el lock
         // compartido de almacenamiento ni deja saldos parcialmente escritos.
         const allocation = existingSales.some(s => checkoutOperationId && s.checkoutOperationId === checkoutOperationId)
@@ -400,7 +408,9 @@ export async function processSaleTransaction({
                 // El reintento debe devolver el estado persistido, no los arrays
                 // capturados antes del primer intento (podrían reintroducir stock
                 // viejo en React después de una respuesta duplicada).
-                const freshProducts = await storageService.getItem(PRODUCTS_KEY, products) || products;
+                const tReadProducts = performance.now();
+        const freshProducts = await storageService.getItem(PRODUCTS_KEY, products) || products;
+        checkoutStage('readProducts', performance.now() - tReadProducts);
                 const freshCustomers = await storageService.getItem(CUSTOMERS_KEY, customers) || customers;
                 return {
                     success: true,
@@ -420,7 +430,9 @@ export async function processSaleTransaction({
         // Capturar la composición física con el catálogo vigente antes de
         // persistir la venta. La anulación usa esta fotografía y no vuelve a
         // interpretar un combo que pudo haber sido editado después.
+        const tReadProducts = performance.now();
         const freshProducts = await storageService.getItem(PRODUCTS_KEY, products) || products;
+        checkoutStage('readProducts', performance.now() - tReadProducts);
         const allowNeg = localStorage.getItem('allow_negative_stock') === 'true';
         const expanded = expandCartToPhysicalDeductions(cart, freshProducts);
         const physicalDeductions = aggregatePhysicalDeductions(expanded.deductions);
@@ -526,6 +538,7 @@ export async function processSaleTransaction({
         let updatedProducts = productsAfterDeferred;
         let inventoryOperation = { success: true, pending: false, transitions: [], movements: [] };
         if (physicalDeductions.length > 0) {
+            const tInv = performance.now();
             inventoryOperation = await applyInventory({
                 operationId: `sale_${finalPersistedSale.id}`,
                 referenceId: finalPersistedSale.id,
@@ -548,6 +561,7 @@ export async function processSaleTransaction({
                     checkoutOperationId: checkoutOperationId || null
                 }
             });
+            checkoutStage('inventory', performance.now() - tInv);
             if (!inventoryOperation.success || inventoryOperation.pending) throw new Error(inventoryOperation.error || 'Inventario no confirmado');
             updatedProducts = inventoryOperation.updatedProducts || freshProducts;
         }
@@ -576,8 +590,10 @@ export async function processSaleTransaction({
         // PERF: write base = la única lectura del lock (ver arriba). Ni este filtro
         // ni la escritura alteran la atomicidad: siguen dentro de la misma
         // storageService.transaction y el espejo se mantiene intacto.
+        const tWriteSales = performance.now();
         const updatedSales = [saleForResult, ...existingSales.filter(item => item.id !== saleForResult.id)];
         await storageService.setItem(SALES_KEY, updatedSales);
+        checkoutStage('writeSales', performance.now() - tWriteSales);
 
         // PERF: actualizar espejo de ventas en segundo plano tras confirmar el commit
         // atómico de SALES_KEY. Evita duplicar ~5 MB dentro de la transacción de cobro.
@@ -592,6 +608,7 @@ export async function processSaleTransaction({
         });
 
         // Sellar estado COMPLETED en WAL Journal (escritura única atómica)
+        const tWriteJournal = performance.now();
         try {
             if (preparedJournal && preparedJournal.length > 0) {
                 preparedJournal[0] = {
@@ -604,6 +621,7 @@ export async function processSaleTransaction({
         } catch (walCompleteErr) {
             console.warn('[checkoutProcessor] Error al marcar COMPLETED en Sales WAL Journal:', walCompleteErr);
         }
+        checkoutStage('writeJournal', performance.now() - tWriteJournal);
 
         // FIN-014: auditar uso de stock negativo y cantidades limitadas por clamp.
         for (const transition of inventoryOperation.transitions || []) {
@@ -635,6 +653,7 @@ export async function processSaleTransaction({
         let updatedCustomers = customers;
 
         if (selectedCustomer) {
+            const tWriteCustomers = performance.now();
             // Re-leer snapshot fresco de clientes dentro del lock para evitar sobreescritura ciega
             const freshCustomers = await storageService.getItem(CUSTOMERS_KEY, customers) || customers;
             const currentSelectedCustomer = freshCustomers.find(c => c.id === selectedCustomer.id) || selectedCustomer;
@@ -659,6 +678,7 @@ export async function processSaleTransaction({
             await storageService.setItem(CUSTOMERS_KEY, updatedCustomers);
             // FIN-008: deep-freeze customers antes de retornar.
             deepFreeze(updatedCustomers);
+            checkoutStage('writeCustomers', performance.now() - tWriteCustomers);
         }
 
         return {

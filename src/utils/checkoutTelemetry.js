@@ -19,10 +19,13 @@
 //   _checkoutTimings.clear()→ vacía el buffer.
 
 const WINDOW_BUFFER_MAX = 20;
+const UI_BUFFER_MAX = 200;
 
 const state = {
-    active: null,          // { opId, t0, marks: { allocMs, txMs, extraMs } }
+    active: null,          // { opId, t0, marks: { allocMs, txMs, subStages } }
     history: [],           // últimas ventas completadas (más nueva primero)
+    uiStarts: new Map(),   // name → t0 (opt-in)
+    uiHistory: [],         // últimas marcas UI (más nueva primero)
 };
 
 function nowMs() {
@@ -48,7 +51,7 @@ function safeConsole() {
 /** Marca el inicio de un checkout y devuelve el opId de correlación. */
 export function checkoutStart(opId) {
     const id = String(opId || 'sin-op');
-    state.active = { opId: id, t0: nowMs(), marks: { allocMs: null, txMs: null } };
+    state.active = { opId: id, t0: nowMs(), marks: { allocMs: null, txMs: null, subStages: {} } };
     safeConsole()?.time(`checkout:${id}`);
     return id;
 }
@@ -64,6 +67,8 @@ export function checkoutStage(stage, durationMs) {
     if (stage === 'alloc') {
         if (a.marks.allocMs === null) a.marks.allocMs = ms;
         try { console.timeLog(`checkout:${a.opId}`, stage, ms + 'ms'); } catch { /* best-effort */ }
+    } else if (stage) {
+        a.marks.subStages[stage] = (a.marks.subStages[stage] || 0) + ms;
     }
     // La fase tx se mide por intervalos (checkoutTxBegin/End), no por stage().
 }
@@ -81,6 +86,7 @@ export function checkoutEnd({ ok = true, error = null, duplicate = false } = {})
         renderMs: a.marks.renderMs ?? null,
         allocMs: a.marks.allocMs,
         txMs: a.marks.txMs,
+        subStages: { ...(a.marks.subStages || {}) },
         unattributedMs: Math.max(0, totalMs - (a.marks.renderMs ?? 0) - (a.marks.allocMs ?? 0) - (a.marks.txMs ?? 0)),
         ok,
         duplicate,
@@ -139,6 +145,43 @@ export function clearCheckoutTimings() {
     state.active = null;
 }
 
+function isUiPerfEnabled() {
+    try {
+        return globalThis.localStorage?.getItem('dj_perf_debug') === '1';
+    } catch {
+        return false;
+    }
+}
+
+/** Inicia una marca de latencia UI (opt-in vía localStorage.dj_perf_debug === '1'). */
+export function uiPerfStart(name) {
+    if (!isUiPerfEnabled() || !name) return;
+    state.uiStarts.set(String(name), nowMs());
+}
+
+/** Cierra una marca de latencia UI y la guarda en buffer circular (máx. 200). */
+export function uiPerfEnd(name, extra = null) {
+    if (!isUiPerfEnabled() || !name) return null;
+    const key = String(name);
+    const t0 = state.uiStarts.get(key);
+    if (t0 === undefined) return null;
+    state.uiStarts.delete(key);
+    const ms = Math.max(0, roundMs(nowMs() - t0));
+    const entry = { name: key, ms, at: Date.now(), ...(extra || {}) };
+    state.uiHistory.unshift(entry);
+    if (state.uiHistory.length > UI_BUFFER_MAX) state.uiHistory.length = UI_BUFFER_MAX;
+    return ms;
+}
+
+export function getUiTimings(limit = 50) {
+    return state.uiHistory.slice(0, Math.max(1, limit));
+}
+
+export function clearUiTimings() {
+    state.uiHistory = [];
+    state.uiStarts.clear();
+}
+
 // Visor global para diagnóstico en producción (sin DevTools conectadas al build dev).
 if (typeof window !== 'undefined') {
     const view = (limit = 10) => {
@@ -150,4 +193,9 @@ if (typeof window !== 'undefined') {
     view.clear = clearCheckoutTimings;
     view.max = WINDOW_BUFFER_MAX;
     window._checkoutTimings = view;
+
+    const uiView = (limit = 50) => getUiTimings(limit);
+    uiView.clear = clearUiTimings;
+    uiView.max = UI_BUFFER_MAX;
+    window._uiTimings = uiView;
 }
