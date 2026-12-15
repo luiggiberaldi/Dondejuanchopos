@@ -258,14 +258,14 @@ export default function BsCongeladoWizardModal({
                 return { ...prev, [key]: updated };
             });
         } else if (fieldType === 'usd') {
-            // Al cambiar $ USD base: se sugiere el nuevo monto equivalente en Bs a la nueva tasa
-            const calcBs = roundBs(numVal * (newRate || 1), bsRoundingStep);
+            // Al cambiar $ USD: actualizar SOLO el monto en USD sin sobreescribir el precio fijo en Bs
+
             setEdits(prev => ({
                 ...prev,
                 [key]: {
                     ...(prev[key] || {}),
-                    usd: valStr,
-                    bs: calcBs
+                    usd: valStr
+
                 }
             }));
         } else if (fieldType === 'bs') {
