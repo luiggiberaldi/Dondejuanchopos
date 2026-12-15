@@ -9,6 +9,10 @@ export function useDashboardData(isActive, requestPermission) {
     const [customers, setCustomers] = useState([]);
     const [isLoadingLocal, setIsLoadingLocal] = useState(true);
     const hasRequestedPermRef = useRef(false);
+    const isActiveRef = useRef(Boolean(isActive));
+    const hasLoadedOnceRef = useRef(false);
+    const dirtyRef = useRef(false);
+    isActiveRef.current = Boolean(isActive);
 
     const load = useCallback(async () => {
         const [savedSales, savedCustomers] = await Promise.all([
@@ -59,12 +63,16 @@ export function useDashboardData(isActive, requestPermission) {
         setSales(salesList);
         setCustomers(savedCustomers);
         setIsLoadingLocal(false);
+        hasLoadedOnceRef.current = true;
+        dirtyRef.current = false;
     }, []);
 
-    // Cargar al activarse la pestaña
+    // Cargar al activarse la pestaña (solo en la primera visita o si llegaron cambios mientras estaba oculta)
     useEffect(() => {
         if (!isActive) return;
-        load();
+        if (!hasLoadedOnceRef.current || dirtyRef.current) {
+            load();
+        }
         
         // Solicitar permiso de notificaciones al primer uso
         if (!hasRequestedPermRef.current) { 
@@ -73,14 +81,22 @@ export function useDashboardData(isActive, requestPermission) {
         }
     }, [isActive, load, requestPermission]);
 
-    // Escuchar actualizaciones de ventas en caliente
+    // Escuchar actualizaciones de ventas en caliente (diferidas si la pestaña está oculta)
     useEffect(() => {
         const handleUpdate = () => {
+            if (!isActiveRef.current) {
+                dirtyRef.current = true;
+                return;
+            }
             load();
         };
 
         const handleStorageChange = (e) => {
             if (e.key === SALES_KEY || e.key === 'bodega_customers_v1') {
+                if (!isActiveRef.current) {
+                    dirtyRef.current = true;
+                    return;
+                }
                 load();
             }
         };

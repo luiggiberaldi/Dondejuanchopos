@@ -362,7 +362,35 @@ export function useSupervisorCommands(deviceId) {
                     console.error('[SupervisorCommands] Error al aplicar rate_change:', err);
                     await updateCommandStatus(command.id, 'failed', err?.message);
                 }
-            } else if (command.command_type === 'inventory_update' && command.payload?.action !== 'enable_feature' && command.payload?.action !== 'replace_sales_history' && command.payload?.action !== 'sale_number_claim') {
+            } else if (command.command_type === 'inventory_update' && command.payload?.action !== 'enable_feature' && command.payload?.action !== 'replace_sales_history' && command.payload?.action !== 'sale_number_claim' && command.payload?.action !== 'discount_policy_sync') {
+                if (command.payload?.action === 'update_discount_policy') {
+                    try {
+                        const { saveDiscountPolicyLocal } = await import('../utils/discountPolicy');
+                        const nextPolicy = saveDiscountPolicyLocal({
+                            ...(command.payload?.policy || {}),
+                            updatedAt: command.payload?.updatedAt || new Date().toISOString(),
+                            updatedBy: command.payload?.updatedBy || 'SUPERVISOR (Monitor)',
+                        });
+                        appliedIds.add(command.id);
+                        markApplied(command.id);
+                        await updateCommandStatus(command.id, 'applied');
+                        import('../services/auditService')
+                            .then(({ logEvent }) => logEvent(
+                                'CONFIG',
+                                'POLITICA_DESCUENTOS_SUPERVISOR',
+                                `Reglas de descuento actualizadas desde Monitor (máx ${nextPolicy.maxPercentPerSale}% / $${nextPolicy.maxUsdPerSale} venta, $${nextPolicy.maxUsdPerShift} turno).`,
+                                null,
+                                { policy: nextPolicy, commandId: command.id }
+                            ))
+                            .catch(() => {});
+                    } catch (err) {
+                        appliedIds.delete(command.id);
+                        unmarkApplied(command.id);
+                        console.error('[SupervisorCommands] Error al aplicar update_discount_policy:', err);
+                        await updateCommandStatus(command.id, 'failed', err?.message);
+                    }
+                    return;
+                }
                 if (command.payload?.action === 'save_customer' || command.payload?.action === 'update_customer_balance') {
                     try {
                         const { customerId, customerCode, deuda, favor, customer, action } = command.payload || {};

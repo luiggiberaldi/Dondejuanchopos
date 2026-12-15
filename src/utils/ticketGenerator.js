@@ -1,4 +1,3 @@
-import { jsPDF } from 'jspdf';
 import { formatBs, formatCop, formatUsd } from './calculatorUtils';
 import {
     INK, BODY, MUTED, GREEN, RULE, RED,
@@ -19,6 +18,7 @@ export { generarEtiquetas } from './labelGenerator';
  * Cada dato ocupa su propia linea — nada se solapa.
  */
 export async function generateTicketPDF(sale, bcvRate) {
+    const { jsPDF } = await import('jspdf');
     const paperWidth = localStorage.getItem('printer_paper_width') || '58';
     const is80 = paperWidth === '80';
     const WIDTH = is80 ? 80 : 58;

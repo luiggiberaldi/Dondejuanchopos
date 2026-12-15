@@ -580,32 +580,72 @@ export class FinancialEngine {
         });
         const subtotalBs = sumR(lineItemsBs);
 
-        let discountAmountUsd = 0;
-        if (discountData && discountData.value > 0) {
-            if (discountData.type === 'percentage') {
-                discountAmountUsd = mulR(subtotalUsd, divR(discountData.value, 100));
-            } else if (discountData.type === 'fixed') {
-                discountAmountUsd = round2(discountData.value);
+        // Helper proporcional USD ↔ Bs que respeta el precio real en Bs de cada línea
+        // (bs_fijo, dual_usd, bcv o tasa_dia) y soporta %, monto fijo USD y monto fijo Bs.
+        const computeDiscountPair = (baseUsd, baseBs, disc, fallbackRate) => {
+            if (!disc || !(Number(disc.value) > 0)) {
+                return { discountUsd: 0, discountBs: 0 };
             }
-        }
+            const val = Number(disc.value) || 0;
+            if (disc.type === 'percentage') {
+                const pct = Math.min(100, Math.max(0, val));
+                const discountUsd = pct >= 100 ? baseUsd : Math.min(baseUsd, mulR(baseUsd, pct / 100));
+                const discountBs = pct >= 100 ? baseBs : Math.min(baseBs, mulR(baseBs, pct / 100));
+                return { discountUsd, discountBs };
+            }
+            if (disc.type === 'fixed_bs') {
+                const discountBs = Math.min(baseBs, round2(Math.max(0, val)));
+                let discountUsd = 0;
+                if (baseBs > 0 && baseUsd > 0) {
+                    discountUsd = discountBs >= baseBs
+                        ? baseUsd
+                        : Math.min(baseUsd, round2((baseUsd * discountBs) / baseBs));
+                } else if (fallbackRate > 0) {
+                    discountUsd = divR(discountBs, fallbackRate);
+                }
+                return { discountUsd, discountBs };
+            }
+            // Default: 'fixed' (USD)
+            const discountUsd = Math.min(baseUsd, round2(Math.max(0, val)));
+            let discountBs = 0;
+            if (baseUsd > 0 && baseBs > 0) {
+                discountBs = discountUsd >= baseUsd
+                    ? baseBs
+                    : Math.min(baseBs, round2((baseBs * discountUsd) / baseUsd));
+            } else {
+                discountBs = mulR(discountUsd, fallbackRate || 0);
+            }
+            return { discountUsd, discountBs };
+        };
 
-        if (discountAmountUsd > subtotalUsd) discountAmountUsd = subtotalUsd;
+        // 1) Descuentos por artículo específico (item.discount)
+        const itemDiscountBreakdown = cartItems.map((item, idx) => {
+            const grossUsd = lineItemsUsd[idx];
+            const grossBs = lineItemsBs[idx];
+            const itemRate = item.forceBcv ? (realBcvRate || bcvRate) : bcvRate;
+            const { discountUsd, discountBs } = computeDiscountPair(grossUsd, grossBs, item.discount, itemRate);
+            return {
+                grossUsd,
+                grossBs,
+                discountUsd,
+                discountBs,
+                netUsd: round2(Math.max(0, subR(grossUsd, discountUsd))),
+                netBs: round2(Math.max(0, subR(grossBs, discountBs))),
+            };
+        });
+
+        const itemDiscountsTotalUsd = sumR(itemDiscountBreakdown.map(d => d.discountUsd));
+        const itemDiscountsTotalBs = sumR(itemDiscountBreakdown.map(d => d.discountBs));
+        const afterItemDiscountsUsd = round2(Math.max(0, subR(subtotalUsd, itemDiscountsTotalUsd)));
+        const afterItemDiscountsBs = round2(Math.max(0, subR(subtotalBs, itemDiscountsTotalBs)));
+
+        // 2) Descuento global sobre el remanente del carrito
+        const globalDisc = computeDiscountPair(afterItemDiscountsUsd, afterItemDiscountsBs, discountData, bcvRate);
+
+        const discountAmountUsd = Math.min(subtotalUsd, sumR(itemDiscountsTotalUsd, globalDisc.discountUsd));
+        const discountAmountBs = Math.min(subtotalBs, sumR(itemDiscountsTotalBs, globalDisc.discountBs));
 
         const totalUsd = round2(Math.max(0, subR(subtotalUsd, discountAmountUsd)));
-
-        let discountAmountBs = 0;
-        if (discountAmountUsd > 0 && subtotalUsd > 0) {
-            discountAmountBs = sumR(cartItems.map((item, idx) => {
-                const itemRate = item.forceBcv ? (realBcvRate || bcvRate) : bcvRate;
-                const itemUsd = lineItemsUsd[idx];
-                const proportion = divR(itemUsd, subtotalUsd);
-                const itemDiscountUsd = mulR(discountAmountUsd, proportion);
-                return mulR(itemDiscountUsd, itemRate);
-            }));
-        } else {
-            discountAmountBs = mulR(discountAmountUsd, bcvRate);
-        }
-
         const totalBs = round2(Math.max(0, subR(subtotalBs, discountAmountBs)));
 
         // FIN-010: totalCop unificado — divR para descuento proporcional, round2 consistente.
@@ -638,6 +678,11 @@ export class FinancialEngine {
             subtotalBs,
             discountAmountUsd,
             discountAmountBs,
+            globalDiscountAmountUsd: globalDisc.discountUsd,
+            globalDiscountAmountBs: globalDisc.discountBs,
+            itemDiscountsTotalUsd,
+            itemDiscountsTotalBs,
+            itemDiscountBreakdown,
             totalUsd,
             totalBs,
             totalCop,

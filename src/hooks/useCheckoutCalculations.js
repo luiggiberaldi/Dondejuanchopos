@@ -326,16 +326,32 @@ export function useCheckoutCalculations({
         return null;
     }, [barValues, paymentMethods, dynamicTotalUsd, safeRate, safeTasaCop]);
 
+    const [isSubmitting, setIsSubmitting] = useState(false);
+    const submittingRef = useRef(false);
+
+    const _runProcessPayments = useCallback(async () => {
+        if (submittingRef.current) return;
+        submittingRef.current = true;
+        setIsSubmitting(true);
+        try {
+            await Promise.resolve(_processPayments());
+        } finally {
+            submittingRef.current = false;
+            setIsSubmitting(false);
+        }
+    }, [_processPayments]);
+
     const handleConfirm = useCallback(() => {
+        if (submittingRef.current) return;
         triggerHaptic && triggerHaptic();
         const warning = _detectWarning();
         if (warning) {
-            pendingConfirmRef.current = _processPayments;
+            pendingConfirmRef.current = _runProcessPayments;
             setPaymentWarning(warning);
             return;
         }
-        _processPayments();
-    }, [_detectWarning, _processPayments, triggerHaptic]);
+        _runProcessPayments();
+    }, [_detectWarning, _runProcessPayments, triggerHaptic]);
 
     const confirmWarning = useCallback(() => {
         setPaymentWarning(null);
@@ -370,6 +386,7 @@ export function useCheckoutCalculations({
         handleBarChange,
         fillBar,
         handleConfirm,
+        isSubmitting,
         paymentWarning,
         confirmWarning,
         dismissWarning,

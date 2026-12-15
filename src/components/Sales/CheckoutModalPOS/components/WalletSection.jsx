@@ -1,5 +1,5 @@
 import React from 'react';
-import { Wallet } from 'lucide-react';
+import { Wallet, Zap } from 'lucide-react';
 
 /**
  * WalletSection — Sección de saldo a favor del cliente.
@@ -63,9 +63,10 @@ export default function WalletSection({
                     type="button"
                     onClick={handleUsarTodo}
                     aria-label="Usar todo el saldo permitido del monedero"
-                    className="min-h-11 px-3 py-2 bg-brand hover:bg-brand/90 text-white font-bold text-xs rounded-lg transition-colors whitespace-nowrap active:scale-95"
+                    className="min-h-11 px-3 py-2 bg-brand hover:bg-brand/90 text-white font-bold text-xs rounded-lg transition-colors whitespace-nowrap active:scale-95 inline-flex items-center gap-1"
                 >
-                    ⚡ Todo
+                    <Zap size={13} className="fill-current" />
+                    <span>Todo</span>
                 </button>
             </div>
         </div>

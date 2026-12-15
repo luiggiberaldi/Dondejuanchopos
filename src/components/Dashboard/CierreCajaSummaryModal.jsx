@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { X, CheckCircle2, Printer, Download, Share2, AlertTriangle, Loader2, RefreshCw, CloudOff, BellRing } from 'lucide-react';
 import { formatBs, formatCop } from '../../utils/calculatorUtils';
+import { sumR } from '../../utils/dinero';
 
 export default function CierreCajaSummaryModal({
     isOpen,
@@ -115,6 +116,23 @@ export default function CierreCajaSummaryModal({
                     <span className="font-semibold text-slate-500">Operaciones cerradas:</span>
                     <strong className="font-bold text-slate-700 dark:text-slate-200">{sales.length} transacciones ({todayItemsSold} art.)</strong>
                 </div>
+
+                {/* Resumen de Descuentos del Turno */}
+                {(() => {
+                    const discounted = (sales || []).filter(s => s && s.status !== 'ANULADA' && !s.anulada && Number(s.discountAmountUsd || 0) > 0);
+                    if (discounted.length === 0) return null;
+                    const totalDiscUsd = sumR(discounted.map(s => Number(s.discountAmountUsd || 0)));
+                    return (
+                        <div className="flex justify-between items-center text-xs px-3 py-2 bg-amber-50 dark:bg-amber-950/30 border border-amber-200/70 dark:border-amber-800/50 rounded-xl">
+                            <span className="font-bold text-amber-700 dark:text-amber-400">
+                                Descuentos otorgados ({discounted.length}):
+                            </span>
+                            <strong className="font-black text-amber-700 dark:text-amber-300">
+                                -${totalDiscUsd.toFixed(2)}
+                            </strong>
+                        </div>
+                    );
+                })()}
 
                 {/* Cuadre de Arqueo Físico */}
                 <div className="space-y-2">

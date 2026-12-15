@@ -15,10 +15,12 @@ export default function PairingManager({ deviceId, triggerHaptic }) {
     const [timeLeft, setTimeLeft] = useState(0);
     const [checkingStatus, setCheckingStatus] = useState(false);
     const [showConfirmUnpair, setShowConfirmUnpair] = useState(false);
+    const [syncStatus, setSyncStatus] = useState('idle'); // 'idle' | 'syncing' | 'done' | 'error'
     
     const canvasRef = useRef(null);
     const timerRef = useRef(null);
     const pollRef = useRef(null);
+    const mountedRef = useRef(true);
 
     // 1. Verificar estado de vinculación inicial
     const checkCurrentPairing = async () => {
@@ -48,14 +50,16 @@ export default function PairingManager({ deviceId, triggerHaptic }) {
     };
 
     useEffect(() => {
+        mountedRef.current = true;
         checkCurrentPairing();
         return () => {
+            mountedRef.current = false;
             clearInterval(timerRef.current);
             clearInterval(pollRef.current);
         };
     }, [deviceId]);
 
-    // 2. Iniciar generación de QR
+    // 2. Iniciar generación de QR (rápida: primero genera el código y sube datos en paralelo)
     const handleGenerateQR = async () => {
         if (!supabaseCloud || !deviceId) {
             showToast('Sin conexión a la nube', 'error');
@@ -66,23 +70,34 @@ export default function PairingManager({ deviceId, triggerHaptic }) {
         setPairingState('generating');
 
         try {
-            // E1: `forceUnconditional = true`. Sin él, el guard de hash omite las
-            // claves cuyo hash coincide — incluidas las que quedaron envenenadas por
-            // D1 — y el monitor recién emparejado arranca vacío, sin ningún error.
-            // Se espera el resultado: el QR no debe mostrarse antes de que los datos
-            // estén arriba, o el supervisor verá una pantalla en blanco.
-            try {
-                await forceSyncAllPOSData(deviceId, true);
-            } catch (e) {
-                console.warn('[PairingManager] La subida previa al emparejamiento falló:', e);
-            }
+            // Lanzar la sincronización completa en paralelo (sin bloquear la aparición del QR).
+            // Mientras el usuario toma el teléfono y apunta la cámara, los datos terminan de subir.
+            setSyncStatus('syncing');
+            forceSyncAllPOSData(deviceId, true)
+                .then((ok) => {
+                    if (mountedRef.current) setSyncStatus(ok === false ? 'error' : 'done');
+                })
+                .catch((e) => {
+                    console.warn('[PairingManager] La subida previa al emparejamiento falló:', e);
+                    if (mountedRef.current) setSyncStatus('error');
+                });
 
-            const { data: generatedToken, error } = await supabaseCloud.rpc('generate_pairing_token', {
-                p_device_id: deviceId
+            // Pedir el token QR de inmediato con tope de 10s para no congelar si la red falla
+            let timeoutId = null;
+            const rpcRes = await Promise.race([
+                supabaseCloud.rpc('generate_pairing_token', { p_device_id: deviceId }),
+                new Promise((_, reject) => {
+                    timeoutId = setTimeout(() => reject(new Error('Tiempo de espera agotado al contactar el servidor')), 10000);
+                }),
+            ]).finally(() => {
+                if (timeoutId !== null) clearTimeout(timeoutId);
             });
 
+            const { data: generatedToken, error } = rpcRes || {};
             if (error) throw error;
+            if (!generatedToken) throw new Error('El servidor no devolvió un código válido');
 
+            if (!mountedRef.current) return;
             setToken(generatedToken);
             setPairingState('show_qr');
             setTimeLeft(300); // 5 minutos (300 segundos)
@@ -280,7 +295,11 @@ export default function PairingManager({ deviceId, triggerHaptic }) {
 
                     <div className="text-[10px] text-slate-400 font-bold flex items-center gap-1.5">
                         <RefreshCw className="animate-spin text-emerald-500 shrink-0" size={10} />
-                        <span>Esperando escaneo... Expira en {formatTimeLeft(timeLeft)}</span>
+                        <span>
+                            {syncStatus === 'syncing'
+                                ? `Actualizando datos en segundo plano · Expira en ${formatTimeLeft(timeLeft)}`
+                                : `Esperando escaneo... Expira en ${formatTimeLeft(timeLeft)}`}
+                        </span>
                     </div>
                 </div>
             ) : (

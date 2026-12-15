@@ -4,6 +4,53 @@ import { mergeSalesArrays } from './salesMerge';
 import { isSyncingFromCloud } from './syncFlags';
 export { StorageWriteError, purgeBloatedLocalStorage, purgeBloatedFallbackSync } from './localStore';
 
+// Caché compartida en memoria para lecturas UI de colecciones grandes (ventas,
+// clientes, productos, kardex). Evita leer y deserializar varios MB de IndexedDB
+// repetidamente al cambiar de pestaña. Se invalida en cada escritura local o
+// evento externo, y se desactiva en entorno de pruebas unitarias.
+const CACHEABLE_UI_KEYS = new Set([
+    'bodega_sales_v1',
+    'bodega_products_v1',
+    'bodega_customers_v1',
+    'bodega_kardex_v1',
+    'bodega_inventory_operations_v1',
+]);
+const UI_READ_CACHE_TTL_MS = 4000;
+const uiReadCache = new Map();     // key -> { value, ts }
+const inFlightReads = new Map();   // key -> Promise
+
+function isReadCacheEnabled() {
+    if (typeof window === 'undefined') return false;
+    if (typeof import.meta !== 'undefined' && import.meta.env?.MODE === 'test') return false;
+    return true;
+}
+
+function invalidateReadCache(key) {
+    if (key) {
+        uiReadCache.delete(key);
+        inFlightReads.delete(key);
+    } else {
+        uiReadCache.clear();
+        inFlightReads.clear();
+    }
+}
+
+function cloneShallowForCaller(value) {
+    return Array.isArray(value) ? value.slice() : value;
+}
+
+let selfDispatchDepth = 0;
+
+if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+    window.addEventListener('storage', (e) => {
+        invalidateReadCache(e?.key || null);
+    });
+    window.addEventListener('app_storage_update', (e) => {
+        if (selfDispatchDepth > 0) return;
+        invalidateReadCache(e?.detail?.key || null);
+    });
+}
+
 /**
  * Fachada de negocio: guardias, eventos y sync explícito después del commit.
  * localStore conserva el contrato físico común con monitor/import/recuperación.
@@ -21,7 +68,34 @@ export const storageService = {
     recoverTransactions: () => localStore.recoverTransactions(),
     getItem(key, defaultValue = null) {
         // Compatibilidad de UI; los lectores de sync usan el núcleo estricto.
-        return localStore.getItem(key, defaultValue, { tolerant: true });
+        if (!isReadCacheEnabled() || !CACHEABLE_UI_KEYS.has(key)) {
+            return localStore.getItem(key, defaultValue, { tolerant: true });
+        }
+        const cached = uiReadCache.get(key);
+        if (cached && Date.now() - cached.ts < UI_READ_CACHE_TTL_MS) {
+            return Promise.resolve(cached.value === null || cached.value === undefined
+                ? defaultValue
+                : cloneShallowForCaller(cached.value));
+        }
+        if (inFlightReads.has(key)) {
+            return inFlightReads.get(key).then((val) =>
+                val === null || val === undefined ? defaultValue : cloneShallowForCaller(val));
+        }
+        const pending = localStore.getItem(key, null, { tolerant: true })
+            .then((val) => {
+                inFlightReads.delete(key);
+                if (val !== null && val !== undefined) {
+                    uiReadCache.set(key, { value: val, ts: Date.now() });
+                }
+                return val;
+            })
+            .catch((err) => {
+                inFlightReads.delete(key);
+                throw err;
+            });
+        inFlightReads.set(key, pending);
+        return pending.then((val) =>
+            val === null || val === undefined ? defaultValue : cloneShallowForCaller(val));
     },
 
     setItem(key, value, options = {}) {
@@ -41,11 +115,13 @@ export const storageService = {
     },
 
     removeItem(key) {
+        invalidateReadCache(key);
         // No ocultar una eliminación parcial a importadores/recuperación.
         return localStore.removeItem(key);
     },
 
     clearAllData() {
+        invalidateReadCache(null);
         // Mantiene la sesión sb-*; el núcleo incluye fallbacks de IDB_KEYS y
         // los de la sesión actual. No se ejecuta desde una simple lectura.
         return localStore.clear({ localKeys: [
@@ -171,8 +247,23 @@ async function prepareWrite(key, value, io) {
 }
 
 function notifyPersisted(key, value, sync) {
+    if (isReadCacheEnabled() && CACHEABLE_UI_KEYS.has(key)) {
+        if (value === null || value === undefined) {
+            invalidateReadCache(key);
+        } else {
+            uiReadCache.set(key, { value, ts: Date.now() });
+            inFlightReads.delete(key);
+        }
+    }
     try {
-        if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('app_storage_update', { detail: { key } }));
+        if (typeof window !== 'undefined') {
+            selfDispatchDepth += 1;
+            try {
+                window.dispatchEvent(new CustomEvent('app_storage_update', { detail: { key } }));
+            } finally {
+                selfDispatchDepth -= 1;
+            }
+        }
     } catch (error) { console.warn('[Storage] Notificación posterior al guardado falló:', error); }
     if (sync) {
         try { queueCloudSync(key, value); } catch (error) {

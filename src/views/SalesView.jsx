@@ -35,6 +35,11 @@ import EmployeeConsumptionModal from '../components/Employees/EmployeeConsumptio
 import { getActiveSessions } from '../services/consumptionSessionService';
 import { getLocalISODate } from '../utils/dateHelpers';
 import { getOpenShiftMovements } from '../utils/shiftScope';
+import {
+    DISCOUNT_POLICY_STORAGE_KEY,
+    computeShiftDiscountsUsd,
+    loadDiscountPolicy,
+} from '../utils/discountPolicy';
 import AperturaCajaModal from '../components/Dashboard/AperturaCajaModal';
 
 import ConfirmModal from '../components/ConfirmModal';
@@ -46,8 +51,12 @@ import { useSalesData } from '../hooks/useSalesData';
 import { useCheckoutFlow } from '../hooks/useCheckoutFlow';
 import { compareBarcodes } from '../utils/calculatorUtils';
 import { calculatePricing, normalizeProduct } from '../utils/productProcessor';
+import { uiPerfStart, uiPerfEnd } from '../utils/checkoutTelemetry';
 
-export default function SalesView({ triggerHaptic, isActive }) {
+export default function SalesView({
+    triggerHaptic,
+    isActive,
+}) {
     const { playAdd, playRemove, playCheckout, playError } = useSounds();
     const { notifyLowStock, notifySaleComplete } = useNotifications();
 
@@ -66,7 +75,20 @@ export default function SalesView({ triggerHaptic, isActive }) {
 
     // Cart (from global context)
     const { cart, setCart, cartRef, pendingNavigate, setPendingNavigate, discount, setDiscount } = useCart();
+    const activeUser = useAuthStore(s => s.usuarioActivo);
     const [showDiscountModal, setShowDiscountModal] = useState(false);
+    const [discountTargetItem, setDiscountTargetItem] = useState(null);
+    const [discountPolicy, setDiscountPolicy] = useState(() => loadDiscountPolicy());
+
+    useEffect(() => {
+        const onStorageUpdate = (e) => {
+            if (!e?.detail?.key || e.detail.key === DISCOUNT_POLICY_STORAGE_KEY) {
+                setDiscountPolicy(loadDiscountPolicy());
+            }
+        };
+        window.addEventListener('app_storage_update', onStorageUpdate);
+        return () => window.removeEventListener('app_storage_update', onStorageUpdate);
+    }, []);
 
     // Search
     const searchInputRef = useRef(null);
@@ -177,6 +199,26 @@ export default function SalesView({ triggerHaptic, isActive }) {
         setPendingCarts(newHolds);
         await storageService.setItem('bodega_pending_holds_v1', newHolds);
     };
+
+    const handleOpenCustomAmount = useCallback(() => setShowCustomAmountModal(true), []);
+    const handleClearCartClick = useCallback(() => {
+        triggerHaptic && triggerHaptic();
+        setShowClearCartConfirm(true);
+    }, [triggerHaptic]);
+    const handleOpenHelp = useCallback(() => setShowKeyboardHelp(true), []);
+
+    // Despejar el botón flotante de Intercom cuando la barra móvil "Ver Cesta" está visible
+    const isMobileCartFabVisible = Boolean(isActive) && cart.length > 0 && !isCartSheetOpen && !showCheckout && !showReceipt;
+    useEffect(() => {
+        if (typeof document === 'undefined') return undefined;
+        const root = document.documentElement;
+        if (isMobileCartFabVisible) {
+            root.style.setProperty('--dj-fab-offset', '4.75rem');
+        } else {
+            root.style.removeProperty('--dj-fab-offset');
+        }
+        return () => root.style.removeProperty('--dj-fab-offset');
+    }, [isMobileCartFabVisible]);
 
     // Voice
     const handleSetSearchTerm = (text) => { setSearchTerm(text); setSelectedIndex(0); };
@@ -304,15 +346,49 @@ export default function SalesView({ triggerHaptic, isActive }) {
             .slice(0, 6);
     }, [deferredSearchTerm, products]);
 
-    const filteredByCategory = useMemo(() => selectedCategory === 'todos'
-        ? products
-        : products.filter(p => p.category === selectedCategory), [selectedCategory, products]);
+    const [hideOutOfStock, setHideOutOfStock] = useState(() => {
+        try {
+            return localStorage.getItem('pos_hide_out_of_stock') !== 'false';
+        } catch {
+            return true;
+        }
+    });
+
+    const handleToggleHideOutOfStock = useCallback(() => {
+        setHideOutOfStock(prev => {
+            const next = !prev;
+            try {
+                localStorage.setItem('pos_hide_out_of_stock', String(next));
+            } catch { /* noop */ }
+            return next;
+        });
+    }, []);
+
+    const { filteredByCategory, outOfStockCount } = useMemo(() => {
+        const base = selectedCategory === 'todos'
+            ? products
+            : products.filter(p => p.category === selectedCategory);
+        const inStock = [];
+        const outOfStock = [];
+        for (let i = 0; i < base.length; i++) {
+            const p = base[i];
+            if ((p.stock ?? 0) > 0) inStock.push(p);
+            else outOfStock.push(p);
+        }
+        return {
+            filteredByCategory: hideOutOfStock ? inStock : [...inStock, ...outOfStock],
+            outOfStockCount: outOfStock.length,
+        };
+    }, [selectedCategory, products, hideOutOfStock]);
 
     const {
         subtotalUsd: cartSubtotalUsd,
         subtotalBs: cartSubtotalBs,
         discountAmountUsd,
         discountAmountBs,
+        globalDiscountAmountUsd = 0,
+        itemDiscountsTotalUsd = 0,
+        itemDiscountBreakdown = [],
         totalUsd: cartTotalUsd,
         totalBs: cartTotalBs,
         totalCop: cartTotalCop,
@@ -322,13 +398,90 @@ export default function SalesView({ triggerHaptic, isActive }) {
     , [cart, discount, effectiveRate, copEnabled, tasaCop, rates, bsRoundingStep]);
 
     // Variables estáticas para pasar a los componentes hijos
-    const discountData = {
-        active: discount?.value > 0,
+    const firstItemDiscount = cart.find(i => i?.discount?.value > 0)?.discount || null;
+    const effectiveReason = discount?.reason || firstItemDiscount?.reason || null;
+    const effectiveReasonLabel = discount?.reasonLabel || firstItemDiscount?.reasonLabel || null;
+    const effectiveNote = discount?.note || firstItemDiscount?.note || '';
+    const effectiveAppliedBy = discount?.appliedBy || firstItemDiscount?.appliedBy || null;
+    const effectiveApprovedBy = discount?.approvedBy || firstItemDiscount?.approvedBy || null;
+    const effectiveAuthMode = discount?.authMode || firstItemDiscount?.authMode || null;
+
+    const discountData = useMemo(() => ({
+        active: discountAmountUsd > 0 || discountAmountBs > 0,
         amountUsd: discountAmountUsd,
         amountBs: discountAmountBs,
-        type: discount?.type,
-        value: discount?.value
-    };
+        globalDiscountAmountUsd,
+        itemDiscountsTotalUsd,
+        // `type` y `value` representan SOLO el descuento global del carrito.
+        // Los descuentos por artículo ya viven en `item.discount`; copiar su value aquí
+        // causaría que `checkoutProcessor` los aplicara dos veces en `buildCartTotals`.
+        type: discount?.value > 0 ? discount?.type : null,
+        value: discount?.value > 0 ? discount?.value : 0,
+        reason: effectiveReason,
+        reasonLabel: effectiveReasonLabel,
+        note: effectiveNote,
+        appliedBy: effectiveAppliedBy,
+        approvedBy: effectiveApprovedBy,
+        authMode: effectiveAuthMode,
+    }), [
+        discountAmountUsd,
+        discountAmountBs,
+        globalDiscountAmountUsd,
+        itemDiscountsTotalUsd,
+        discount?.type,
+        discount?.value,
+        effectiveReason,
+        effectiveReasonLabel,
+        effectiveNote,
+        effectiveAppliedBy,
+        effectiveApprovedBy,
+        effectiveAuthMode,
+    ]);
+
+    const shiftUsedDiscountsUsd = useMemo(() => computeShiftDiscountsUsd(salesData), [salesData]);
+
+    const latestSaleReceipt = useMemo(() => {
+        if (!Array.isArray(salesData) || salesData.length === 0) return null;
+        return salesData.find(s =>
+            s &&
+            s.status !== 'ANULADA' &&
+            s.tipo !== 'REGISTRO_CIERRE' &&
+            s.tipo !== 'APERTURA_CAJA' &&
+            s.tipo !== 'GASTO_INTERNO' &&
+            Array.isArray(s.items) &&
+            s.items.length > 0
+        ) || null;
+    }, [salesData]);
+
+    const handleClearAllDiscounts = useCallback(() => {
+        triggerHaptic && triggerHaptic();
+        setDiscount({ type: 'percentage', value: 0 });
+        setCart(prev => prev.map(it => {
+            if (!it?.discount) return it;
+            const copy = { ...it };
+            delete copy.discount;
+            return copy;
+        }));
+    }, [setDiscount, setCart, triggerHaptic]);
+
+    const handleClearItemDiscount = useCallback((targetIdx) => {
+        triggerHaptic && triggerHaptic();
+        setCart(prev => prev.map((it, idx) => {
+            if (idx !== targetIdx || !it?.discount) return it;
+            const copy = { ...it };
+            delete copy.discount;
+            return copy;
+        }));
+    }, [setCart, triggerHaptic]);
+
+    const handleOpenLastReceipt = useCallback(() => {
+        if (!latestSaleReceipt) {
+            showToast('Aún no hay ventas recientes para reimprimir.', 'info');
+            return;
+        }
+        triggerHaptic && triggerHaptic();
+        setShowReceipt(latestSaleReceipt);
+    }, [latestSaleReceipt, triggerHaptic]);
 
     // ── Current cash float (for soft change warning in CheckoutModal) ──
     const currentFloat = useMemo(() => {
@@ -344,6 +497,7 @@ export default function SalesView({ triggerHaptic, isActive }) {
     // Re-evaluar ítems en la cesta si los datos del producto (precio, modo) cambian en el catálogo
     useEffect(() => {
         if (!products || products.length === 0 || cart.length === 0) return;
+        const bcvRateNow = rates?.bcv?.price || effectiveRate;
         let hasChanges = false;
         const updatedCart = cart.map(item => {
             const fresh = products.find(p => p.id === (item._originalId || item.id));
@@ -352,18 +506,18 @@ export default function SalesView({ triggerHaptic, isActive }) {
             const freshProduct = normalizeProduct(fresh);
 
             const mode = item._mode || 'unit';
-            let priceToUse = freshProduct.priceUsd;
+            const pricing = calculatePricing(freshProduct, effectiveRate, bcvRateNow, mode, bsRoundingStep);
+            const priceToUse = pricing.unitPriceUsd;
+            const pricingModeToUse = pricing.mode || freshProduct.pricingMode || 'tasa_dia';
             let priceBsToUse = freshProduct.priceBsManual;
             let priceBsUsdRefToUse = freshProduct.priceBsUsdRef;
             let baseName = freshProduct.name;
 
             if (mode === 'box') {
-                priceToUse = freshProduct.boxPriceUsd != null ? freshProduct.boxPriceUsd : freshProduct.priceUsd;
                 priceBsToUse = freshProduct.boxPriceBs != null ? freshProduct.boxPriceBs : freshProduct.priceBsManual;
                 priceBsUsdRefToUse = freshProduct.boxPriceBsUsdRef != null ? freshProduct.boxPriceBsUsdRef : freshProduct.priceBsUsdRef;
                 baseName = freshProduct.name + ' (Caja)';
             } else if (mode === 'halfBox') {
-                priceToUse = freshProduct.halfBoxPriceUsd != null ? freshProduct.halfBoxPriceUsd : freshProduct.priceUsd;
                 priceBsToUse = freshProduct.halfBoxPriceBs != null ? freshProduct.halfBoxPriceBs : freshProduct.priceBsManual;
                 priceBsUsdRefToUse = freshProduct.halfBoxPriceBsUsdRef != null ? freshProduct.halfBoxPriceBsUsdRef : freshProduct.priceBsUsdRef;
                 baseName = freshProduct.name + ' (½ Caja)';
@@ -373,8 +527,8 @@ export default function SalesView({ triggerHaptic, isActive }) {
                 item.priceUsd !== priceToUse ||
                 item.priceBsManual !== priceBsToUse ||
                 item.priceBsUsdRef !== priceBsUsdRefToUse ||
-                item.pricingMode !== freshProduct.pricingMode ||
-                item.forceBcv !== freshProduct.forceBcv ||
+                item.pricingMode !== pricingModeToUse ||
+                item.forceBcv !== (pricingModeToUse === 'bcv') ||
                 item.name !== baseName
             ) {
                 hasChanges = true;
@@ -384,12 +538,18 @@ export default function SalesView({ triggerHaptic, isActive }) {
                     priceUsd: priceToUse,
                     priceBsManual: priceBsToUse,
                     priceBsUsdRef: priceBsUsdRefToUse,
-                    pricingMode: freshProduct.pricingMode,
-                    forceBcv: freshProduct.forceBcv,
+                    pricingMode: pricingModeToUse,
+                    forceBcv: pricingModeToUse === 'bcv',
+                    boxPriceUsd: freshProduct.boxPriceUsd,
+                    boxPricingMode: freshProduct.boxPricingMode,
                     boxPriceBs: freshProduct.boxPriceBs,
                     boxPriceBsManual: freshProduct.boxPriceBsManual,
+                    boxPriceBsUsdRef: freshProduct.boxPriceBsUsdRef,
+                    halfBoxPriceUsd: freshProduct.halfBoxPriceUsd,
+                    halfBoxPricingMode: freshProduct.halfBoxPricingMode,
                     halfBoxPriceBs: freshProduct.halfBoxPriceBs,
                     halfBoxPriceBsManual: freshProduct.halfBoxPriceBsManual,
+                    halfBoxPriceBsUsdRef: freshProduct.halfBoxPriceBsUsdRef,
                     costUsd: freshProduct.costUsd || item.costUsd,
                     costBs: freshProduct.costBs || item.costBs,
                 };
@@ -400,7 +560,7 @@ export default function SalesView({ triggerHaptic, isActive }) {
         if (hasChanges) {
             setCart(updatedCart);
         }
-    }, [products]);
+    }, [products, effectiveRate, rates, bsRoundingStep]);
 
     // Persist cart (With Debounce to avoid blocking UI on rapid scans)
     const isCartInitialized = useRef(false);
@@ -521,6 +681,12 @@ export default function SalesView({ triggerHaptic, isActive }) {
             return;
         }
         triggerHaptic && triggerHaptic();
+        uiPerfStart('ui.addToCart');
+        if (typeof requestAnimationFrame === 'function') {
+            requestAnimationFrame(() => setTimeout(() => uiPerfEnd('ui.addToCart'), 0));
+        } else {
+            uiPerfEnd('ui.addToCart');
+        }
 
         // Intercepción: combo modular → abrir picker antes de agregar
         if (product.isCombo && product.isModular && product.modularGroups?.length > 0) {
@@ -543,7 +709,8 @@ export default function SalesView({ triggerHaptic, isActive }) {
 
         const mode = forceMode || 'unit';
         const productForCart = normalizeProduct(product);
-        const pricing = calculatePricing(productForCart, effectiveRate, null, mode);
+        const bcvRateNow = rates?.bcv?.price || effectiveRate;
+        const pricing = calculatePricing(productForCart, effectiveRate, bcvRateNow, mode, bsRoundingStep);
         let priceToUse = pricing.unitPriceUsd;
         let priceBsToUse = productForCart.priceBsManual;
         let priceBsUsdRefToUse = productForCart.priceBsUsdRef;
@@ -868,8 +1035,8 @@ export default function SalesView({ triggerHaptic, isActive }) {
 
                         {/* ── Left Column: Search + Categories ── */}
                         <div className="flex-1 min-h-0 flex flex-col lg:min-w-0 overflow-y-auto lg:overflow-hidden" style={{ WebkitOverflowScrolling: 'touch' }}>
-                            {/* ── ZONA SUPERIOR: Buscador + Tasa (fila horizontal en desktop) ── */}
-                            <div className="shrink-0 mb-3 flex items-stretch gap-3">
+                            {/* ── ZONA SUPERIOR: Buscador + Mesas + Personal + Tasa ── */}
+                            <div className="shrink-0 mb-2.5 flex items-stretch gap-2.5">
                                 {/* Buscador: ocupa todo el espacio */}
                                 <div className="flex-1 bg-white dark:bg-slate-900 rounded-2xl sm:rounded-3xl p-3 sm:p-4 shadow-sm border border-slate-100 dark:border-slate-800 relative">
                                     <SearchBar
@@ -905,7 +1072,7 @@ export default function SalesView({ triggerHaptic, isActive }) {
                                 >
                                     <div className="flex items-center gap-1.5 font-black text-xs text-amber-600 dark:text-amber-400">
                                         <Beer size={15} />
-                                        <span>FICHAS</span>
+                                        <span>MESAS</span>
                                         {activeSessionsCount > 0 && (
                                             <span className="flex items-center justify-center min-w-[1.2rem] h-4.5 px-1.5 text-[10px] font-black text-white bg-amber-500 rounded-full shadow-xs animate-pulse">
                                                 {activeSessionsCount}
@@ -913,7 +1080,7 @@ export default function SalesView({ triggerHaptic, isActive }) {
                                         )}
                                     </div>
                                     <span className="text-[10px] font-bold text-slate-500 dark:text-slate-400 leading-none">
-                                        {activeSessionsCount === 0 ? 'Sin consumo' : `${activeSessionsCount} activa${activeSessionsCount > 1 ? 's' : ''}`}
+                                        {activeSessionsCount === 0 ? 'Sin cuotas' : `${activeSessionsCount} activa${activeSessionsCount > 1 ? 's' : ''}`}
                                     </span>
                                 </button>
 
@@ -963,7 +1130,7 @@ export default function SalesView({ triggerHaptic, isActive }) {
                                             ? Math.round(tasaCop).toLocaleString('es-CO')
                                             : formatBs(effectiveRate).replace('.', ',')}
                                     </span>
-                                    {!useAutoRate && <span className="text-[8px] bg-brand-light dark:bg-surface-800/30 text-brand-dark dark:text-brand px-1 rounded font-bold">MAN</span>}
+                                    {!useAutoRate && <span className="text-[8px] bg-brand-light dark:bg-surface-800/30 text-brand-dark dark:text-brand px-1 rounded font-bold">Manual</span>}
                                 </button>
                             </div>
 
@@ -975,22 +1142,19 @@ export default function SalesView({ triggerHaptic, isActive }) {
                                     addToCart={addToCart}
                                     triggerHaptic={triggerHaptic}
                                     searchTerm={searchTerm}
-                                    onOpenCustomAmount={() => setShowCustomAmountModal(true)}
+                                    onOpenCustomAmount={handleOpenCustomAmount}
                                     copEnabled={copEnabled}
                                     copPrimary={copPrimary}
                                     tasaCop={tasaCop}
                                     effectiveRate={effectiveRate}
+                                    bsRoundingStep={bsRoundingStep}
+                                    hideOutOfStock={hideOutOfStock}
+                                    onToggleHideOutOfStock={handleToggleHideOutOfStock}
+                                    outOfStockCount={outOfStockCount}
                                     products={products}
                                     categories={categories}
-                                    onClearCart={() => { triggerHaptic && triggerHaptic(); setShowClearCartConfirm(true); }}
-                                    onHoldCart={handleHoldCart}
-                                    pendingCartsCount={pendingCarts.length}
-                                    onRestoreHold={handleRestoreHold}
-                                    pendingCarts={pendingCarts}
-                                    onOpenHelp={() => setShowKeyboardHelp(true)}
-                                    onOpenDeferredModal={() => setShowDeferredModal(true)}
-                                    onOpenEmployeeConsumption={() => setShowEmployeeConsumptionModal(true)}
-                                    activeSessionsCount={activeSessionsCount}
+                                    onClearCart={handleClearCartClick}
+                                    onOpenHelp={handleOpenHelp}
                                 />
                     )}
                 </div>
@@ -1001,10 +1165,20 @@ export default function SalesView({ triggerHaptic, isActive }) {
                         cart={cart} effectiveRate={effectiveRate} bcvRate={rates?.bcv?.price || effectiveRate}
                         cartSubtotalUsd={cartSubtotalUsd} cartSubtotalBs={cartSubtotalBs}
                         cartTotalUsd={cartTotalUsd} cartTotalBs={cartTotalBs} cartTotalCop={cartTotalCop} cartItemCount={cartItemCount}
-                        discountData={discountData} onOpenDiscount={() => setShowDiscountModal(true)}
+                        discountData={discountData}
+                        itemDiscountBreakdown={itemDiscountBreakdown}
+                        onOpenDiscount={() => { setDiscountTargetItem(null); setShowDiscountModal(true); }}
+                        onClearDiscount={handleClearAllDiscounts}
+                        onOpenItemDiscount={(item, idx, subtotalUsd, subtotalBs) => {
+                            setDiscountTargetItem({ item, index: idx, subtotalUsd, subtotalBs });
+                            setShowDiscountModal(true);
+                        }}
+                        onClearItemDiscount={handleClearItemDiscount}
                         updateQty={updateQty} removeFromCart={removeFromCart}
                         onCheckout={() => { triggerHaptic && triggerHaptic(); setShowCheckout(true); }}
                         onClearCart={() => { triggerHaptic && triggerHaptic(); setShowClearCartConfirm(true); }}
+                        onOpenCustomAmount={handleOpenCustomAmount}
+                        onOpenLastReceipt={latestSaleReceipt ? handleOpenLastReceipt : null}
                         triggerHaptic={triggerHaptic}
                         cartSelectedIndex={cartSelectedIndex}
                         copEnabled={copEnabled}
@@ -1066,7 +1240,15 @@ export default function SalesView({ triggerHaptic, isActive }) {
                                     cart={cart} effectiveRate={effectiveRate} bcvRate={rates?.bcv?.price || effectiveRate}
                                     cartSubtotalUsd={cartSubtotalUsd} cartSubtotalBs={cartSubtotalBs}
                                     cartTotalUsd={cartTotalUsd} cartTotalBs={cartTotalBs} cartTotalCop={cartTotalCop} cartItemCount={cartItemCount}
-                                    discountData={discountData} onOpenDiscount={() => setShowDiscountModal(true)}
+                                    discountData={discountData}
+                        itemDiscountBreakdown={itemDiscountBreakdown}
+                        onOpenDiscount={() => { setDiscountTargetItem(null); setShowDiscountModal(true); }}
+                        onClearDiscount={handleClearAllDiscounts}
+                        onOpenItemDiscount={(item, idx, subtotalUsd, subtotalBs) => {
+                            setDiscountTargetItem({ item, index: idx, subtotalUsd, subtotalBs });
+                            setShowDiscountModal(true);
+                        }}
+                        onClearItemDiscount={handleClearItemDiscount}
                                     updateQty={updateQty} removeFromCart={removeFromCart}
                                     onCheckout={() => { triggerHaptic && triggerHaptic(); setShowCheckout(true); setIsCartSheetOpen(false); }}
                                     onClearCart={() => { triggerHaptic && triggerHaptic(); setShowClearCartConfirm(true); }}
@@ -1141,16 +1323,44 @@ export default function SalesView({ triggerHaptic, isActive }) {
             {showDiscountModal && (
                 <DiscountModal
                     currentDiscount={discount}
+                    targetItem={discountTargetItem}
+                    otherSaleDiscountsUsd={
+                        discountTargetItem
+                            ? Math.max(0, discountAmountUsd - (itemDiscountBreakdown?.[discountTargetItem.index]?.discountUsd || 0))
+                            : itemDiscountsTotalUsd
+                    }
                     onApply={(newDiscount) => {
-                        setDiscount(newDiscount);
+                        if (discountTargetItem) {
+                            const targetIdx = discountTargetItem.index;
+                            setCart(prev => prev.map((it, idx) => {
+                                if (idx !== targetIdx) return it;
+                                if (!newDiscount || !(newDiscount.value > 0)) {
+                                    const copy = { ...it };
+                                    delete copy.discount;
+                                    return copy;
+                                }
+                                return { ...it, discount: newDiscount };
+                            }));
+                        } else {
+                            setDiscount(newDiscount);
+                        }
+                        setDiscountTargetItem(null);
                         setShowDiscountModal(false);
                     }}
-                    onClose={() => setShowDiscountModal(false)}
+                    onClose={() => {
+                        setDiscountTargetItem(null);
+                        setShowDiscountModal(false);
+                    }}
+                    cart={cart}
                     cartSubtotalUsd={cartSubtotalUsd}
+                    cartSubtotalBs={cartSubtotalBs}
                     effectiveRate={effectiveRate}
                     tasaCop={tasaCop}
                     copEnabled={copEnabled}
                     copPrimary={copPrimary}
+                    discountPolicy={discountPolicy}
+                    shiftUsedUsd={shiftUsedDiscountsUsd}
+                    activeUser={activeUser}
                 />
             )}
 

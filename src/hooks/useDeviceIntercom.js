@@ -296,6 +296,11 @@ export function useDeviceIntercom({ primaryDeviceId, deviceId, senderRole, sende
                 if (isNew && row.sender_device_id !== deviceId) {
                     setUnreadCount(value => value + 1);
                     onIncomingMessage?.(row);
+                    const isDiscountAlert = String(row.sender_name || '').includes('Descuento')
+                        || String(row.message || '').startsWith('🏷️');
+                    if (isDiscountAlert && typeof window !== 'undefined') {
+                        window.dispatchEvent(new CustomEvent('dj_discount_alert_received', { detail: row }));
+                    }
                 }
             })
             .on('postgres_changes', {

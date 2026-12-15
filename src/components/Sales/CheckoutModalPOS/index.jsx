@@ -66,35 +66,36 @@ export default function CheckoutModalPOS({
         };
     }, []);
 
-    // Separar métodos por tipo para los inputs
-    const metodosActivos = paymentMethods.filter(m => !m.disabled && m.enabled !== false);
-    const metodosDivisa = metodosActivos.filter(m => m.currency === 'USD');
-    const metodosBs = metodosActivos.filter(m => m.currency === 'BS').sort((a, b) => {
-        const isCashA = a.label?.toLowerCase().includes('efectivo');
-        const isCashB = b.label?.toLowerCase().includes('efectivo');
-        if (isCashA && !isCashB) return -1;
-        if (!isCashA && isCashB) return 1;
-        return 0;
-    });
-    const metodosCop = copEnabled ? metodosActivos.filter(m => m.currency === 'COP') : [];
-
-    // Re-mapeo: paymentMethods de bodega usan {id, label, currency} pero los hooks
-    // de Listo POS esperan {id, nombre, tipo}. Normalizamos aquí.
-    const metodosNormalizados = metodosActivos.map(m => ({
-        ...m,
-        nombre: m.label || m.nombre || m.id,
-        tipo: m.currency === 'BS' ? 'BS' : m.currency === 'COP' ? 'COP' : 'DIVISA',
-        icono: m.icon || m.icono || 'DollarSign',
-    }));
-    const metodosDivisaNorm = metodosNormalizados.filter(m => m.tipo === 'DIVISA');
-    const metodosBsNorm = metodosNormalizados.filter(m => m.tipo === 'BS').sort((a, b) => {
-        const isCashA = a.nombre.toLowerCase().includes('efectivo');
-        const isCashB = b.nombre.toLowerCase().includes('efectivo');
-        if (isCashA && !isCashB) return -1;
-        if (!isCashA && isCashB) return 1;
-        return 0;
-    });
-    const metodosCopNorm = copEnabled ? metodosNormalizados.filter(m => m.tipo === 'COP') : [];
+    // Separar métodos por tipo para los inputs (memoizado para evitar recálculos por tecla)
+    const {
+        metodosNormalizados,
+        metodosDivisaNorm,
+        metodosBsNorm,
+        metodosCopNorm,
+    } = useMemo(() => {
+        const activos = paymentMethods.filter(m => !m.disabled && m.enabled !== false);
+        const normalizados = activos.map(m => ({
+            ...m,
+            nombre: m.label || m.nombre || m.id,
+            tipo: m.currency === 'BS' ? 'BS' : m.currency === 'COP' ? 'COP' : 'DIVISA',
+            icono: m.icon || m.icono || 'DollarSign',
+        }));
+        const divisaNorm = normalizados.filter(m => m.tipo === 'DIVISA');
+        const bsNorm = normalizados.filter(m => m.tipo === 'BS').sort((a, b) => {
+            const isCashA = a.nombre.toLowerCase().includes('efectivo');
+            const isCashB = b.nombre.toLowerCase().includes('efectivo');
+            if (isCashA && !isCashB) return -1;
+            if (!isCashA && isCashB) return 1;
+            return 0;
+        });
+        const copNorm = copEnabled ? normalizados.filter(m => m.tipo === 'COP') : [];
+        return {
+            metodosNormalizados: normalizados,
+            metodosDivisaNorm: divisaNorm,
+            metodosBsNorm: bsNorm,
+            metodosCopNorm: copNorm,
+        };
+    }, [paymentMethods, copEnabled]);
 
     // ─── STATE ─────────────────────────────────────────────
     const {
@@ -668,6 +669,7 @@ export default function CheckoutModalPOS({
                         totalPagadoGlobalUSD={totalPagadoGlobalUSD}
                         faltaPorPagar={faltaPorPagar}
                         faltaPorPagarBS={faltaPorPagarBS}
+                        faltaPorPagarUsdDirect={faltaPorPagarUsdDirect}
                         cambioUSD={cambioUSD}
                         cambioBS={cambioBS}
                         changeTotalBs={changeTotalBs}

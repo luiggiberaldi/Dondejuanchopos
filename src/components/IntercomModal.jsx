@@ -21,12 +21,32 @@ function formatMessageDateTime(value) {
     return `${dateStr}, ${timeStr}`;
 }
 
-export function IntercomTrigger({ unreadCount, onClick, label = 'Abrir intercomunicador' }) {
+export function IntercomTrigger({ unreadCount, onClick, label = 'Abrir intercomunicador', hideOnDesktop = false }) {
     return (
         <button type="button" onClick={onClick} aria-label={label}
-            className="fixed bottom-[calc(max(6.2rem,env(safe-area-inset-bottom)+5.7rem)+var(--dj-fab-offset,0px))] right-4 lg:bottom-6 lg:right-6 z-30 flex h-14 w-14 items-center justify-center rounded-full bg-indigo-600 text-white shadow-xl ring-4 ring-white/70 transition-all hover:bg-indigo-700 active:scale-95 dark:ring-slate-900/70">
+            className={`fixed bottom-[calc(max(6.2rem,env(safe-area-inset-bottom)+5.7rem)+var(--dj-fab-offset,0px))] right-4 ${hideOnDesktop ? 'lg:hidden' : 'lg:bottom-6 lg:right-6'} z-30 flex h-14 w-14 items-center justify-center rounded-full bg-indigo-600 text-white shadow-xl ring-4 ring-white/70 transition-all hover:bg-indigo-700 active:scale-95 dark:ring-slate-900/70`}>
             <MessageCircle size={24} />
             {unreadCount > 0 && <span className="absolute -right-1 -top-1 min-w-6 rounded-full bg-rose-500 px-1.5 py-0.5 text-center text-xs font-black text-white">{unreadCount > 99 ? '99+' : unreadCount}</span>}
+        </button>
+    );
+}
+
+export function IntercomNavButton({ unreadCount, onClick, label = 'Abrir intercomunicador' }) {
+    return (
+        <button
+            type="button"
+            onClick={onClick}
+            aria-label={label}
+            title={label}
+            className="hidden lg:flex relative shrink-0 items-center justify-center gap-2 rounded-xl bg-indigo-600 px-3.5 py-2 text-white font-bold text-xs shadow-md shadow-indigo-950/30 transition-all hover:bg-indigo-500 active:scale-95"
+        >
+            <MessageCircle size={18} strokeWidth={2.5} />
+            <span className="tracking-wide whitespace-nowrap">Chat</span>
+            {unreadCount > 0 && (
+                <span className="min-w-5 rounded-full bg-rose-500 px-1.5 py-0.5 text-center text-[10px] font-black leading-none text-white">
+                    {unreadCount > 99 ? '99+' : unreadCount}
+                </span>
+            )}
         </button>
     );
 }
@@ -263,7 +283,7 @@ export default function IntercomModal({
     const border = dark ? 'border-slate-800' : 'border-slate-200';
 
     return (
-        <div className="fixed inset-0 z-[100] flex items-end justify-center bg-slate-950/60 p-0 backdrop-blur-sm sm:items-center sm:p-4" role="presentation" onMouseDown={event => { if (event.target === event.currentTarget) handleClose(); }}>
+        <div className="fixed inset-0 z-[260] flex items-end justify-center bg-slate-950/60 p-0 backdrop-blur-sm sm:items-center sm:p-4" role="presentation" onMouseDown={event => { if (event.target === event.currentTarget) handleClose(); }}>
             <section role="dialog" aria-modal="true" aria-labelledby="intercom-title" className={`flex h-[min(760px,94dvh)] w-full max-w-lg flex-col overflow-hidden rounded-t-3xl shadow-2xl sm:rounded-3xl ${shell}`}>
                 <header className={`flex items-center justify-between border-b px-4 py-3 ${border}`}>
                     <div>

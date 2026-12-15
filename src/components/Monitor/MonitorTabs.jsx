@@ -8,6 +8,7 @@ import MonitorArticlesTab from './MonitorArticlesTab';
 import MonitorNominaTab from './MonitorNominaTab';
 import MonitorGastosTab from './MonitorGastosTab';
 import MonitorDeudasTab from './MonitorDeudasTab';
+import MonitorDescuentosTab from './MonitorDescuentosTab';
 
 /**
  * Renderiza la pestaña activa del Monitor de Supervisión.
@@ -26,6 +27,11 @@ export default function MonitorTabs(props) {
                 {/* ── SECCIÓN 2: CIERRES DE CAJA (HISTORIAL + DETALLE ARQUEO) ── */}
                 {viewTab === 'cierres' && (
                     <MonitorCierresTab {...props} />
+                )}
+
+                {/* ── SECCIÓN 2B: DESCUENTOS OTORGADOS Y CONFIGURACIÓN ── */}
+                {viewTab === 'descuentos' && (
+                    <MonitorDescuentosTab {...props} />
                 )}
 
                 {/* ── SECCIÓN 3: INVENTARIO EN TIEMPO REAL ── */}

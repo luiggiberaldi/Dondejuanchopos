@@ -41,6 +41,19 @@ export function useDashboardMetrics(sales, customers, products, bcvRate) {
         return FinancialEngine.calculatePaymentBreakdown(shiftCashFlow);
     }, [shiftCashFlow]);
 
+    // Índice O(P) para evitar búsquedas O(S × I × P) en métricas de productos más vendidos
+    const productIndex = useMemo(() => {
+        const byId = new Map();
+        const byName = new Map();
+        for (let i = 0; i < (products || []).length; i++) {
+            const p = products[i];
+            if (!p) continue;
+            if (p.id != null && !byId.has(p.id)) byId.set(p.id, p);
+            if (p.name && !byName.has(p.name)) byName.set(p.name, p);
+        }
+        return { byId, byName };
+    }, [products]);
+
     const shiftTopProducts = useMemo(() => {
         const productMap = {};
         shiftSales.forEach(s => {
@@ -48,7 +61,7 @@ export function useDashboardMetrics(sales, customers, products, bcvRate) {
                 s.items.forEach(item => {
                     if (!productMap[item.name]) productMap[item.name] = { name: item.name, qty: 0, revenue: 0 };
                     productMap[item.name].qty += item.qty;
-                    const prod = products.find(p => p.id === item.id || p.name === item.name);
+                    const prod = productIndex.byId.get(item.id) || productIndex.byName.get(item.name);
                     const effectivePrice = (prod && item.priceUsd > 50 && prod.priceUsdt && Number(prod.priceUsdt) < 20)
                         ? Number(prod.priceUsdt)
                         : item.priceUsd;
@@ -57,7 +70,7 @@ export function useDashboardMetrics(sales, customers, products, bcvRate) {
             }
         });
         return Object.values(productMap).sort((a, b) => b.qty - a.qty).slice(0, 10);
-    }, [shiftSales, products]);
+    }, [shiftSales, productIndex]);
 
     // Memoize sales with pre-calculated local dates to avoid parsing new Date inside nested loops
     const salesWithLocalDate = useMemo(() => {
@@ -157,7 +170,7 @@ export function useDashboardMetrics(sales, customers, products, bcvRate) {
                 s.items.forEach(item => {
                     if (!productSalesMap[item.name]) productSalesMap[item.name] = { name: item.name, qty: 0, revenue: 0 };
                     productSalesMap[item.name].qty += item.qty;
-                    const prod = products.find(p => p.id === item.id || p.name === item.name);
+                    const prod = productIndex.byId.get(item.id) || productIndex.byName.get(item.name);
                     const effectivePrice = (prod && item.priceUsd > 50 && prod.priceUsdt && Number(prod.priceUsdt) < 20)
                         ? Number(prod.priceUsdt)
                         : item.priceUsd;
@@ -166,7 +179,7 @@ export function useDashboardMetrics(sales, customers, products, bcvRate) {
             }
         });
         return Object.values(productSalesMap).sort((a, b) => b.qty - a.qty).slice(0, 5);
-    }, [sales, products]);
+    }, [sales, productIndex]);
 
     // Payment method breakdown (today)
     const paymentBreakdown = useMemo(() => {
@@ -183,7 +196,7 @@ export function useDashboardMetrics(sales, customers, products, bcvRate) {
                 s.items.forEach(item => {
                     if (!todayProductMap[item.name]) todayProductMap[item.name] = { name: item.name, qty: 0, revenue: 0 };
                     todayProductMap[item.name].qty += item.qty;
-                    const prod = products.find(p => p.id === item.id || p.name === item.name);
+                    const prod = productIndex.byId.get(item.id) || productIndex.byName.get(item.name);
                     const effectivePrice = (prod && item.priceUsd > 50 && prod.priceUsdt && Number(prod.priceUsdt) < 20)
                         ? Number(prod.priceUsdt)
                         : item.priceUsd;
@@ -192,7 +205,7 @@ export function useDashboardMetrics(sales, customers, products, bcvRate) {
             }
         });
         return Object.values(todayProductMap).sort((a, b) => b.qty - a.qty).slice(0, 10);
-    }, [todaySales, products]);
+    }, [todaySales, productIndex]);
 
     return {
         today,

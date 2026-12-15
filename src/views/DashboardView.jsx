@@ -96,8 +96,15 @@ export default function DashboardView({ rates, onRefreshRates, loadingRates, tri
             const checkPermission = () => {
                 setNotificationsEnabled(Notification.permission === 'granted');
             };
-            const interval = setInterval(checkPermission, 3000);
-            return () => clearInterval(interval);
+            const handleVisibility = () => {
+                if (document.visibilityState === 'visible') checkPermission();
+            };
+            window.addEventListener('focus', checkPermission);
+            document.addEventListener('visibilitychange', handleVisibility);
+            return () => {
+                window.removeEventListener('focus', checkPermission);
+                document.removeEventListener('visibilitychange', handleVisibility);
+            };
         }
     }, []);
 

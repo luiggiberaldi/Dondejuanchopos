@@ -159,8 +159,10 @@ export function buildTicketHtml(sale, bcvRate, paperConfig, settings) {
             subVal = fmtUsd(sale.cartSubtotalUsd || (sale.totalUsd + sale.discountAmountUsd));
             descVal = '-' + fmtUsd(sale.discountAmountUsd);
         } else if (receiptCurrencyMode === 'bs') {
-            subVal = 'Bs ' + formatBs(mulR(sale.cartSubtotalUsd || (sale.totalUsd + sale.discountAmountUsd), rate));
-            descVal = '-Bs ' + formatBs(mulR(sale.discountAmountUsd, rate));
+            const exactDiscBs = Number(sale.discountAmountBs || 0) || mulR(sale.discountAmountUsd, rate);
+            const exactSubBs = (sale.totalBs || 0) + exactDiscBs;
+            subVal = 'Bs ' + formatBs(exactSubBs);
+            descVal = '-Bs ' + formatBs(exactDiscBs);
         } else {
             subVal = fmtUsd(sale.cartSubtotalUsd || (sale.totalUsd + sale.discountAmountUsd));
             descVal = '-' + fmtUsd(sale.discountAmountUsd);

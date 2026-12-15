@@ -1,15 +1,38 @@
-import { useState, useEffect, useRef, useMemo, useCallback, Suspense, lazy } from 'react';
+import { useState, useEffect, useRef, useMemo, useCallback, Suspense, lazy, startTransition } from 'react';
 import { Home, ShoppingCart, Store, Users, Download, FlaskConical, Moon, Sun, BarChart3, WifiOff, X, Settings, Clock, Layers } from 'lucide-react';
 
 import DashboardView from './views/DashboardView';
 
-// Lazy-loaded views
-const SalesView = lazy(() => import('./views/SalesView'));
-const ProductsView = lazy(() => import('./views/ProductsView'));
-const SettingsView = lazy(() => import('./views/SettingsView'));
-const CustomersView = lazy(() => import('./views/CustomersView'));
-const ReportsView = lazy(() => import('./views/ReportsView'));
-const KardexView = lazy(() => import('./views/KardexView'));
+// Lazy-loaded views con cargadores reutilizables para precarga silenciosa (prefetch)
+const loadSalesView = () => import('./views/SalesView');
+const loadProductsView = () => import('./views/ProductsView');
+const loadSettingsView = () => import('./views/SettingsView');
+const loadCustomersView = () => import('./views/CustomersView');
+const loadReportsView = () => import('./views/ReportsView');
+const loadKardexView = () => import('./views/KardexView');
+
+const TAB_PREFETCHERS = {
+  ventas: loadSalesView,
+  catalogo: loadProductsView,
+  clientes: loadCustomersView,
+  reportes: loadReportsView,
+  kardex: loadKardexView,
+  ajustes: loadSettingsView,
+};
+const prefetchedTabs = new Set();
+function prefetchTab(tabId) {
+  const loader = TAB_PREFETCHERS[tabId];
+  if (!loader || prefetchedTabs.has(tabId)) return;
+  prefetchedTabs.add(tabId);
+  loader().catch(() => { prefetchedTabs.delete(tabId); });
+}
+
+const SalesView = lazy(loadSalesView);
+const ProductsView = lazy(loadProductsView);
+const SettingsView = lazy(loadSettingsView);
+const CustomersView = lazy(loadCustomersView);
+const ReportsView = lazy(loadReportsView);
+const KardexView = lazy(loadKardexView);
 const TesterView = lazy(() => import('./views/TesterView').then(m => ({ default: m.TesterView })));
 
 
@@ -35,9 +58,11 @@ import BsCongeladoAlertBanner from './components/Products/BsCongeladoAlertBanner
 import BsCongeladoWizardModal from './components/Products/BsCongeladoWizardModal';
 import { useProductContext } from './context/ProductContext';
 import IntercomWidget from './components/IntercomWidget';
+import { IntercomNavButton } from './components/IntercomModal';
+import DesktopNavRail from './components/DesktopNavRail';
 
 const OwnerMonitorView = lazy(() => import('./views/OwnerMonitorView'));
-import PairingScanScreen from './components/PairingScanScreen';
+const PairingScanScreen = lazy(() => import('./components/PairingScanScreen'));
 
 function GlobalBsCongeladoHandler({ triggerHaptic }) {
   const {
@@ -79,11 +104,20 @@ export default function App() {
   const [showIOSInstall, setShowIOSInstall] = useState(false);
   const [mountedViews, setMountedViews] = useState({});
   const [showPairingScan, setShowPairingScan] = useState(false);
+  const [intercomOpenRequest, setIntercomOpenRequest] = useState(0);
+  const [intercomUnreadCount, setIntercomUnreadCount] = useState(0);
   // NOTA: isMonitorMode se calcula más abajo, después de que deviceId esté disponible.
 
   useEffect(() => {
-    setMountedViews(prev => ({...prev, [activeTab]: true}));
+    setMountedViews(prev => (prev[activeTab] ? prev : { ...prev, [activeTab]: true }));
   }, [activeTab]);
+
+  const navigateTab = useCallback((tabId) => {
+    prefetchTab(tabId);
+    startTransition(() => {
+      setActiveTab(tabId);
+    });
+  }, []);
 
   const { isPremium, deviceId, forceHeartbeat } = useSecurity();
   const { isOnline, cacheRates } = useOfflineQueue();
@@ -129,6 +163,34 @@ export default function App() {
 
   // Inicializar Sincronización Realtime con Supabase (device_id como clave)
   useCloudSync(isMonitorMode ? null : deviceId);
+
+  // Precarga silenciosa de las pestañas más usadas cuando el equipo queda libre
+  // para que la primera apertura de Vender/Inventario/Contactos sea instantánea.
+  useEffect(() => {
+    if (isMonitorMode) return;
+    let cancelled = false;
+    const warmUp = () => {
+      if (cancelled) return;
+      prefetchTab('ventas');
+      setTimeout(() => {
+        if (cancelled) return;
+        prefetchTab('catalogo');
+        prefetchTab('clientes');
+      }, 800);
+    };
+    let idleId = null;
+    let timerId = null;
+    if (typeof window !== 'undefined' && typeof window.requestIdleCallback === 'function') {
+      idleId = window.requestIdleCallback(warmUp, { timeout: 2500 });
+    } else {
+      timerId = setTimeout(warmUp, 1200);
+    }
+    return () => {
+      cancelled = true;
+      if (idleId !== null && typeof window.cancelIdleCallback === 'function') window.cancelIdleCallback(idleId);
+      if (timerId !== null) clearTimeout(timerId);
+    };
+  }, [isMonitorMode]);
 
   // Detectar iOS Safari (no standalone) para mostrar instrucciones manuales
   const isIOS = useMemo(() => /iPad|iPhone|iPod/.test(navigator.userAgent) && !window.MSStream, []);
@@ -286,7 +348,7 @@ export default function App() {
   }
 
   return (
-    <div className="font-sans antialiased bg-slate-50 dark:bg-black h-[100dvh] flex flex-col overflow-clip transition-colors duration-300">
+    <div className="font-sans antialiased bg-slate-50 dark:bg-black h-[100dvh] flex flex-col lg:flex-row overflow-clip transition-colors duration-300">
 
 
 
@@ -295,7 +357,9 @@ export default function App() {
       {requireLogin && !usuarioActivo && <LockScreen onOpenPairing={() => setShowPairingScan(true)} />}
 
       {showPairingScan && (
-        <PairingScanScreen onCancel={() => setShowPairingScan(false)} triggerHaptic={triggerHaptic} />
+        <Suspense fallback={null}>
+          <PairingScanScreen onCancel={() => setShowPairingScan(false)} triggerHaptic={triggerHaptic} />
+        </Suspense>
       )}
 
 
@@ -305,7 +369,7 @@ export default function App() {
           <div className="mt-2 px-4 py-2 bg-slate-900/95 backdrop-blur-md rounded-full border border-red-500/30 shadow-xl flex items-center gap-2 animate-in slide-in-from-top-4">
             <div className="w-2 h-2 rounded-full bg-red-500 animate-pulse" />
             <WifiOff size={14} className="text-red-400" />
-            <span className="text-xs font-bold text-white">Sin conexión · Modo offline</span>
+            <span className="text-xs font-bold text-white">Sin internet (guardando en caja)</span>
           </div>
         </div>
       )}
@@ -323,14 +387,28 @@ export default function App() {
       <CartProvider>
       <ProductProvider rates={rates}>
         <GlobalBsCongeladoHandler triggerHaptic={triggerHaptic} />
-        <main className={`flex-1 min-h-0 w-full max-w-full px-0 lg:px-6 xl:px-8 mx-auto relative ${isKeyboardOpen ? 'pb-4' : 'pb-24'} flex flex-col overflow-y-auto`}>
+        <DesktopNavRail
+          tabs={TABS}
+          activeTab={activeTab}
+          onSelectTab={(tabId) => { triggerHaptic(); navigateTab(tabId); }}
+          onPrefetchTab={prefetchTab}
+          showIntercom={!requireLogin || Boolean(usuarioActivo)}
+          intercomUnreadCount={intercomUnreadCount}
+          onOpenIntercom={() => { triggerHaptic(); setIntercomOpenRequest(n => n + 1); }}
+          showLogout={Boolean(requireLogin && usuarioActivo)}
+          userName={usuarioActivo?.nombre || ''}
+          onLogout={() => { triggerHaptic(); logout(); }}
+        />
+        <main className={`flex-1 min-w-0 min-h-0 w-full max-w-full px-0 lg:px-4 xl:px-5 mx-auto relative ${isKeyboardOpen ? 'pb-4' : 'pb-24 lg:pb-3'} flex flex-col overflow-y-auto`}>
 
-          {/* Hidden Admin Trigger Area (solo PC para no bloquear el botón de cerrar sesión móvil) */}
-        <div
-          className="hidden md:block absolute top-0 left-0 w-20 h-20 z-10 cursor-pointer opacity-0"
-          onClick={handleLogoClick}
-          title="Ssshh..."
-        ></div>
+          {/* Hidden Admin Trigger Area (solo PC y fuera de Vender para no interferir con el botón ☰ táctil) */}
+        {activeTab !== 'ventas' && (
+          <div
+            className="hidden md:block absolute top-0 left-0 w-20 h-20 z-10 cursor-pointer opacity-0"
+            onClick={handleLogoClick}
+            title="Ssshh..."
+          ></div>
+        )}
 
         {/* Lazy views — mount on first access, then stay persistent (visibilidad controlada por CSS) */}
         <div className={`flex-1 min-h-0 flex flex-col ${activeTab === 'ventas' ? '' : 'hidden'}`}>
@@ -338,7 +416,12 @@ export default function App() {
             <PremiumGuard featureName="Punto de Venta" isShop={true}>
               {(activeTab === 'ventas' || mountedViews.ventas) && (
                 <Suspense fallback={<div className="flex-1 p-4 space-y-4"><div className="skeleton h-10 w-40" /><div className="skeleton h-32" /><div className="skeleton h-48" /></div>}>
-                  <SalesView rates={rates} triggerHaptic={triggerHaptic} onNavigate={setActiveTab} isActive={activeTab === 'ventas'} />
+                  <SalesView
+                    rates={rates}
+                    triggerHaptic={triggerHaptic}
+                    onNavigate={navigateTab}
+                    isActive={activeTab === 'ventas'}
+                  />
                 </Suspense>
               )}
             </PremiumGuard>
@@ -359,7 +442,7 @@ export default function App() {
 
         <div className={`flex-1 flex flex-col ${activeTab === 'inicio' ? '' : 'hidden'}`}>
           <ErrorBoundary>
-            <DashboardView rates={rates} onRefreshRates={updateData} loadingRates={loadingRates} triggerHaptic={triggerHaptic} onNavigate={(tab) => { if (tab === 'ajustes') { if (!isCajero) setActiveTab('ajustes'); } else { setActiveTab(tab); } }} theme={theme} toggleTheme={toggleTheme} isActive={activeTab === 'inicio'} />
+            <DashboardView rates={rates} onRefreshRates={updateData} loadingRates={loadingRates} triggerHaptic={triggerHaptic} onNavigate={(tab) => { if (tab === 'ajustes') { if (!isCajero) navigateTab('ajustes'); } else { navigateTab(tab); } }} theme={theme} toggleTheme={toggleTheme} isActive={activeTab === 'inicio'} />
           </ErrorBoundary>
         </div>
 
@@ -368,7 +451,7 @@ export default function App() {
           {(activeTab === 'kardex' || mountedViews.kardex) && (
             <div data-view="kardex" className={`flex-1 flex flex-col ${activeTab === 'kardex' ? '' : 'hidden'}`}>
               <ErrorBoundary>
-                <KardexView />
+                <KardexView isActive={activeTab === 'kardex'} />
               </ErrorBoundary>
             </div>
           )}
@@ -385,7 +468,7 @@ export default function App() {
             <div data-view="reportes" className={`flex-1 flex flex-col ${activeTab === 'reportes' ? '' : 'hidden'}`}>
               <ErrorBoundary>
                 <PremiumGuard featureName="Reportes Históricos" isShop={true}>
-                  <ReportsView rates={rates} triggerHaptic={triggerHaptic} onNavigate={setActiveTab} isActive={activeTab === 'reportes'} />
+                  <ReportsView rates={rates} triggerHaptic={triggerHaptic} onNavigate={navigateTab} isActive={activeTab === 'reportes'} />
                 </PremiumGuard>
               </ErrorBoundary>
             </div>
@@ -413,6 +496,9 @@ export default function App() {
         senderRole="pos"
         senderName={usuarioActivo?.nombre || 'Caja'}
         dark={theme === 'dark'}
+        hideFloatingOnDesktop={true}
+        openRequest={intercomOpenRequest}
+        onUnreadCountChange={setIntercomUnreadCount}
       />}
       <SupervisorRateNotification />
       <SupervisorInventoryNotification />
@@ -426,17 +512,18 @@ export default function App() {
           navigateTo={setActiveTab} 
       />
 
-      {/* Bottom Nav — hidden in POS mode for full-screen selling */}
+      {/* Bottom Nav — solo en móvil/tablet (< lg); en laptop/escritorio se usa DesktopNavRail */}
       {!isKeyboardOpen && (
-        <div className="fixed bottom-0 left-0 right-0 px-3 sm:px-6 pb-[env(safe-area-inset-bottom)] pt-0 mb-4 max-w-full mx-auto z-30 pointer-events-none animate-in slide-in-from-bottom-4 duration-300">
-          <div className="bg-slate-900/95 dark:bg-slate-950/95 backdrop-blur-xl rounded-2xl p-1 flex justify-between items-center shadow-2xl shadow-slate-900/30 border border-white/10 ring-1 ring-black/5 pointer-events-auto">
+        <div className="lg:hidden fixed bottom-0 left-0 right-0 px-3 sm:px-6 pb-[env(safe-area-inset-bottom)] pt-0 mb-4 max-w-full mx-auto z-30 pointer-events-none animate-in slide-in-from-bottom-4 duration-300">
+          <div className="bg-slate-900 dark:bg-slate-950 rounded-2xl p-1 flex justify-between items-center shadow-xl shadow-slate-900/30 border border-white/10 ring-1 ring-black/5 pointer-events-auto">
             {TABS.map(tab => (
               <TabButton
                 key={tab.id}
                 icon={<tab.icon size={18} strokeWidth={activeTab === tab.id ? 3 : 2} />}
                 label={tab.label}
                 isActive={activeTab === tab.id}
-                onClick={() => { triggerHaptic(); setActiveTab(tab.id); }}
+                onClick={() => { triggerHaptic(); navigateTab(tab.id); }}
+                onPrefetch={() => prefetchTab(tab.id)}
                 data-tour={`tab-${tab.id}`}
               />
             ))}
@@ -453,6 +540,17 @@ export default function App() {
               <button onClick={() => { triggerHaptic(); setShowIOSInstall(true); }} className="flex-1 flex flex-col items-center justify-center gap-0.5 py-2 rounded-xl transition-all duration-300 bg-brand text-white shadow-md animate-pulse">
                 <Download size={20} strokeWidth={3} />
               </button>
+            )}
+
+            {/* Intercomunicador anclado en barra inferior para escritorio (evita solapar con Bottom Nav y COBRAR F9) */}
+            {(!requireLogin || usuarioActivo) && (
+              <>
+                <span className="hidden lg:block mx-1.5 h-8 w-px bg-white/15 shrink-0" aria-hidden="true" />
+                <IntercomNavButton
+                  unreadCount={intercomUnreadCount}
+                  onClick={() => { triggerHaptic(); setIntercomOpenRequest(n => n + 1); }}
+                />
+              </>
             )}
           </div>
         </div>
@@ -532,9 +630,15 @@ export default function App() {
   );
 }
 
-function TabButton({ icon, label, isActive, onClick, 'data-tour': dataTour }) {
+function TabButton({ icon, label, isActive, onClick, onPrefetch, 'data-tour': dataTour }) {
   return (
-    <button data-tour={dataTour} onClick={onClick} className="flex-1 min-w-0 flex flex-col items-center justify-center gap-1 py-1.5 rounded-xl transition-all duration-300">
+    <button
+      data-tour={dataTour}
+      onClick={onClick}
+      onPointerEnter={onPrefetch}
+      onTouchStart={onPrefetch}
+      className="flex-1 min-w-0 flex flex-col items-center justify-center gap-1 py-1.5 rounded-xl transition-all duration-300"
+    >
       <span className={`flex items-center justify-center w-9 h-9 rounded-full transition-all duration-300 ${isActive ? 'bg-brand text-white shadow-md' : 'text-slate-400 hover:text-white hover:bg-white/5'}`}>
         {icon}
       </span>

@@ -163,6 +163,22 @@ export function buildReceiptWhatsAppUrl(receipt, currentRate) {
     const changeVoucherLine = '';
     const tipDonatedLine = '';
 
+    // Descuento (si aplica)
+    const discUsd = Number(r.discountAmountUsd || 0);
+    const discBs = Number(r.discountAmountBs || 0) || (discUsd > 0 ? mulR(discUsd, r.rate || 0) : 0);
+    let discountLines = '';
+    if (discUsd > 0 || discBs > 0) {
+        const subUsd = Number(r.cartSubtotalUsd || ((r.totalUsd || 0) + discUsd));
+        const subBs = totalBs + discBs;
+        if (receiptCurrencyMode === 'usd') {
+            discountLines = `SUBTOTAL: ${fmtUsd(subUsd)}\nDESCUENTO: -${fmtUsd(discUsd)}`;
+        } else if (receiptCurrencyMode === 'bs') {
+            discountLines = `SUBTOTAL: Bs ${formatBs(subBs)}\nDESCUENTO: -Bs ${formatBs(discBs)} (-${fmtUsd(discUsd)})`;
+        } else {
+            discountLines = `SUBTOTAL: ${fmtUsd(subUsd)} / Bs ${formatBs(subBs)}\nDESCUENTO: -${fmtUsd(discUsd)} / -Bs ${formatBs(discBs)}`;
+        }
+    }
+
     const text = [
         ...headerBlocks,
         sep2,
@@ -174,6 +190,7 @@ export function buildReceiptWhatsAppUrl(receipt, currentRate) {
         itemsLines,
         ``,
         sep,
+        discountLines,
         totalLine,
         paymentsLines ? `\nPAGOS:\n${paymentsLines}` : '',
         changeLines,

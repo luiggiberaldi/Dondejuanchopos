@@ -1,5 +1,5 @@
 import React from 'react';
-import { Zap } from 'lucide-react';
+import { Zap, DollarSign, Banknote, Coins } from 'lucide-react';
 import { formatBs } from '../../utils/calculatorUtils';
 import { PAYMENT_ICONS, ICON_COMPONENTS } from '../../config/paymentMethods';
 
@@ -109,7 +109,7 @@ export default function CheckoutPaymentBars({
             {methodsUsd.length > 0 && (
                 <div className={`mx-3 mb-3 rounded-2xl border ${SECTION_STYLES.USD.bg} ${SECTION_STYLES.USD.border} p-3`}>
                     <h3 className={`text-[11px] font-black uppercase tracking-widest mb-3 flex items-center gap-2 ${SECTION_STYLES.USD.title}`}>
-                        <span className={`p-1 rounded-lg ${SECTION_STYLES.USD.titleBg}`}>💲</span>
+                        <span className={`p-1 rounded-lg ${SECTION_STYLES.USD.titleBg} inline-flex items-center justify-center`}><DollarSign size={13} /></span>
                         Dólares ($)
                     </h3>
                     {methodsUsd.map(m => <PaymentBar key={m.id} method={m} styles={SECTION_STYLES.USD} {...barProps} />)}
@@ -121,7 +121,7 @@ export default function CheckoutPaymentBars({
                 <div className={`mx-3 mb-3 rounded-2xl border ${SECTION_STYLES.BS.bg} ${SECTION_STYLES.BS.border} p-3`}>
                     <div className="flex items-center justify-between mb-3">
                         <h3 className={`text-[11px] font-black uppercase tracking-widest flex items-center gap-2 ${SECTION_STYLES.BS.title}`}>
-                            <span className={`p-1 rounded-lg ${SECTION_STYLES.BS.titleBg}`}>💵</span>
+                            <span className={`p-1 rounded-lg ${SECTION_STYLES.BS.titleBg} inline-flex items-center justify-center`}><Banknote size={13} /></span>
                             Bolívares (Bs)
                         </h3>
                         <span className={`text-[10px] font-black px-2 py-0.5 rounded-lg ${SECTION_STYLES.BS.titleBg} ${SECTION_STYLES.BS.title}`}>
@@ -137,7 +137,7 @@ export default function CheckoutPaymentBars({
                 <div className={`mx-3 mb-3 rounded-2xl border ${SECTION_STYLES.COP.bg} ${SECTION_STYLES.COP.border} p-3`}>
                     <div className="flex items-center justify-between mb-3">
                         <h3 className={`text-[11px] font-black uppercase tracking-widest flex items-center gap-2 ${SECTION_STYLES.COP.title}`}>
-                            <span className={`p-1 rounded-lg ${SECTION_STYLES.COP.titleBg}`}>🟡</span>
+                            <span className={`p-1 rounded-lg ${SECTION_STYLES.COP.titleBg} inline-flex items-center justify-center`}><Coins size={13} /></span>
                             Pesos (COP)
                         </h3>
                         <span className={`text-[10px] font-black px-2 py-0.5 rounded-lg ${SECTION_STYLES.COP.titleBg} ${SECTION_STYLES.COP.title}`}>

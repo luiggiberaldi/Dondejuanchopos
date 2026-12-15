@@ -1,4 +1,4 @@
-import { AlertTriangle, ArrowLeftRight, X } from 'lucide-react';
+import { AlertTriangle, ArrowLeftRight, Lightbulb, X } from 'lucide-react';
 
 /**
  * Modal de advertencia de pago — reemplaza window.confirm
@@ -40,8 +40,9 @@ export default function PaymentWarningModal({ warning, onConfirm, onCancel }) {
                     ))}
                     {warning.isRound && (
                         <div className="mt-2 p-2.5 bg-slate-50 dark:bg-slate-800 rounded-xl">
-                            <p className="text-xs text-slate-500 dark:text-slate-400">
-                                💡 El monto ingresado es un número redondo — verifica que no hayas agregado ceros de más.
+                            <p className="text-xs text-slate-500 dark:text-slate-400 flex items-start gap-1.5">
+                                <Lightbulb size={14} className="text-amber-500 shrink-0 mt-0.5" />
+                                <span>El monto ingresado es un número redondo — verifica que no hayas agregado ceros de más.</span>
                             </p>
                         </div>
                     )}

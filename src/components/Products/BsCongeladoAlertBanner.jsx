@@ -15,7 +15,7 @@ export default function BsCongeladoAlertBanner() {
     const { prevRate, newRate, count } = bsCongeladoAlert;
 
     return (
-        <div className="fixed bottom-5 right-5 z-40 max-w-md w-full bg-slate-900 text-white border border-amber-500/40 rounded-2xl shadow-2xl p-4 animate-in slide-in-from-bottom-5 duration-300">
+        <div className="fixed bottom-24 right-5 z-40 max-w-md w-full bg-slate-900 text-white border border-amber-500/40 rounded-2xl shadow-2xl p-4 animate-in slide-in-from-bottom-5 duration-300">
             <div className="flex items-start justify-between gap-3">
                 <div className="flex items-center gap-3">
                     <div className="w-10 h-10 rounded-xl bg-amber-500/20 text-amber-400 flex items-center justify-center shrink-0">

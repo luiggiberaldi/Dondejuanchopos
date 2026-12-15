@@ -37,12 +37,19 @@
 
   <title>Donde Juancho | POS</title>
 
-  <!-- v1.2.0: Fonts del design system — Instrument Serif (display) + Work Sans (body) + JetBrains Mono -->
+  <!-- v1.2.0: Fonts del design system — carga no bloqueante para arranque rápido en móviles/PDA -->
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link
-    href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Work+Sans:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;700&family=DM+Mono:wght@400;500&family=Outfit:wght@400;500;600;700;800&display=swap"
-    rel="stylesheet">
+    rel="stylesheet"
+    href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Work+Sans:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;700&family=Outfit:wght@500;600;700&display=swap"
+    media="print"
+    onload="this.media='all'">
+  <noscript>
+    <link
+      rel="stylesheet"
+      href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Work+Sans:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;700&family=Outfit:wght@500;600;700&display=swap">
+  </noscript>
 
   <!-- Anti-FOUC: aplicar tema antes del render para evitar flash de tema incorrecto -->
   <script>

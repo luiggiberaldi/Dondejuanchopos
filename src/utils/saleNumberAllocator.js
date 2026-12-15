@@ -47,6 +47,22 @@ const CLAIM_MAX_AGE_MS = 24 * 60 * 60 * 1000; // los reclamos coordinan por 24h
 // compartido de 2.5s, el camino sano (~1-1.4s) pasa normal y una red lenta cae
 // rápido al número local provisional sin trancar la fila de caja.
 const ALLOC_TIMEOUT_MS = 2500;
+const NETWORK_COOLDOWN_MS = 45_000;
+let _networkCooldownUntil = 0;
+
+if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+    window.addEventListener('online', () => {
+        _networkCooldownUntil = 0;
+    });
+}
+
+export function resetSaleNumberAllocatorStateForTests() {
+    _networkCooldownUntil = 0;
+}
+
+function isNetworkFailureMessage(msg) {
+    return /alloc-timeout|failed to fetch|networkerror|network request failed|load failed|err_internet_disconnected/i.test(String(msg || ''));
+}
 const DIRECT_FALLBACK_CODES = [
     'POS_SYNC_DEVICE_NOT_REGISTERED',
     'POS_SALE_NUMBER_LOCAL_MAX_OUT_OF_RANGE',
@@ -158,8 +174,17 @@ export async function allocateSaleNumber(deviceId, { localSales = null, client =
     const localMax = maxSaleNumberOf(localSales);
     const deadline = Date.now() + (Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : ALLOC_TIMEOUT_MS);
     const withBudget = (promise) => withTimeout(promise, deadline - Date.now());
+    const usesDefaultClient = client === supabaseCloud;
     try {
         if (!client || !deviceId) throw new Error('alloc-sin-cliente');
+        if (usesDefaultClient) {
+            if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+                throw new Error('alloc-offline');
+            }
+            if (_networkCooldownUntil > Date.now()) {
+                throw new Error('alloc-network-cooldown');
+            }
+        }
 
         // ── Vía rápida v1.2.5: 1 solo RPC atómico con lock + compactación en servidor ──
         if (typeof client.rpc === 'function') {
@@ -292,8 +317,12 @@ export async function allocateSaleNumber(deviceId, { localSales = null, client =
         const myNumber = assigned.get(claimKey);
         if (!Number.isFinite(myNumber)) throw new Error('alloc-sin-asignación');
 
+        if (usesDefaultClient) _networkCooldownUntil = 0;
         return { saleNumber: myNumber, provisional: false, source: 'cloud' };
     } catch (err) {
+        if (usesDefaultClient && isNetworkFailureMessage(err?.message || err)) {
+            _networkCooldownUntil = Date.now() + NETWORK_COOLDOWN_MS;
+        }
         // ── Capa 3: fallback offline con guardia monótona ──
         const fallback = localMax + 1;
         return {

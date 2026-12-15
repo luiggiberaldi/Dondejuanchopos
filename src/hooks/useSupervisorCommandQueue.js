@@ -629,9 +629,14 @@ export function useSupervisorCommandQueue({
 
             if (requestError) throw requestError;
 
+            showToast('Solicitando respaldo a la caja… puede tardar hasta 2 minutos.', 'info');
+
+            // El polling de respaldo de la caja corre cada 90 s (HEALTHY_POLL_MS) cuando
+            // Realtime no entrega el INSERT al instante, más el tiempo de comprimir y subir
+            // el snapshot (~2-3 MB). Esperamos hasta 120 s (60 intentos × 2 s).
             let backup = null;
-            for (let attempt = 0; attempt < 30; attempt += 1) {
-                if (attempt > 0) await new Promise(resolve => setTimeout(resolve, 1000));
+            for (let attempt = 0; attempt < 60; attempt += 1) {
+                if (attempt > 0) await new Promise(resolve => setTimeout(resolve, 2000));
 
                 // Consultar primero el estado pequeño del comando evita descargar
                 // repetidamente un backup anterior de varios megabytes mientras la
@@ -645,6 +650,10 @@ export function useSupervisorCommandQueue({
 
                 if (requestRow?.status === 'failed') {
                     throw new Error(requestRow.error_reason || 'La caja no pudo generar el backup completo.');
+                }
+
+                if (requestRow?.status === 'cancelled') {
+                    throw new Error('La solicitud de respaldo fue cancelada.');
                 }
 
                 if (requestRow?.status === 'applied' || requestRow?.status === 'applied_with_warnings') {
@@ -664,7 +673,7 @@ export function useSupervisorCommandQueue({
             }
 
             if (!backup) {
-                throw new Error('La caja no respondió con un backup completo. Verifica que esté en línea y tenga la versión actualizada.');
+                throw new Error('La caja no respondió a tiempo (2 min). Verifica que esté en línea y tenga la versión actualizada.');
             }
 
             const isPartial = backup.metadata?.isReconciliationReady !== true

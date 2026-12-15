@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo, useCallback } from 'react';
+import { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 // v1.2.0: useReveal hook para animaciones reveal-on-scroll (design system "Precios al Día")
 import { useReveal } from '../hooks/useReveal';
 import { BarChart3, Download, LockIcon, Recycle, Package, ShieldCheck } from 'lucide-react';
@@ -71,19 +71,44 @@ export default function ReportsView({ rates, triggerHaptic, onNavigate, isActive
         }
     };
 
+    const isActiveRef = useRef(isActive !== false);
+    const hasLoadedOnceRef = useRef(false);
+    const dirtyRef = useRef(false);
+    isActiveRef.current = isActive !== false;
+
+    const loadSales = useCallback(async () => {
+        const saved = await storageService.getItem(SALES_KEY, []);
+        setAllSales(Array.isArray(saved) ? saved : []);
+        setIsLoading(false);
+        hasLoadedOnceRef.current = true;
+        dirtyRef.current = false;
+    }, []);
+
     useEffect(() => {
         if (isActive === false) return; // Si es explicitamente false, abortamos
-        let mounted = true;
-        const load = async () => {
-            const saved = await storageService.getItem(SALES_KEY, []);
-            if (mounted) {
-                setAllSales(saved);
-                setIsLoading(false);
+        if (!hasLoadedOnceRef.current || dirtyRef.current) {
+            loadSales();
+        }
+    }, [isActive, loadSales]);
+
+    useEffect(() => {
+        const markOrReload = () => {
+            if (!isActiveRef.current) {
+                dirtyRef.current = true;
+                return;
             }
+            loadSales();
         };
-        load();
-        return () => { mounted = false; };
-    }, [isActive]);
+        const onStorageUpdate = (e) => {
+            if (!e?.detail?.key || e.detail.key === SALES_KEY) markOrReload();
+        };
+        window.addEventListener('sales-updated', markOrReload);
+        window.addEventListener('app_storage_update', onStorageUpdate);
+        return () => {
+            window.removeEventListener('sales-updated', markOrReload);
+            window.removeEventListener('app_storage_update', onStorageUpdate);
+        };
+    }, [loadSales]);
 
     const loadAuditData = useCallback(async () => {
         setAuditLoading(true);

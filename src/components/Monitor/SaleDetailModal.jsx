@@ -178,10 +178,16 @@ export default function SaleDetailModal({ sale, onClose, bcvRate, pairedDeviceId
                                                 <span className="text-xs font-black text-slate-800 dark:text-slate-100 block leading-snug break-words">
                                                     {item.name}
                                                 </span>
-                                                <div className="flex items-center gap-2 text-[10.5px] text-slate-400 font-semibold">
+                                                <div className="flex items-center gap-2 text-[10.5px] text-slate-400 font-semibold flex-wrap">
                                                     <span>Cant: <strong className="text-slate-700 dark:text-slate-300 font-bold">{qty}</strong></span>
                                                     <span>•</span>
                                                     <span>P.Unit: <strong className="font-outfit text-slate-700 dark:text-slate-300">${price.toFixed(2)}</strong></span>
+                                                    {Number(item.discountAmountUsd || 0) > 0 && (
+                                                        <span className="px-1.5 py-0.5 rounded bg-amber-100 dark:bg-amber-900/50 text-amber-700 dark:text-amber-300 font-black text-[9.5px]">
+                                                            Desc -${Number(item.discountAmountUsd).toFixed(2)}
+                                                            {item.discountReasonLabel ? ` · ${item.discountReasonLabel}` : ''}
+                                                        </span>
+                                                    )}
                                                 </div>
                                             </div>
                                             <div className="text-right shrink-0">
@@ -196,6 +202,36 @@ export default function SaleDetailModal({ sale, onClose, bcvRate, pairedDeviceId
                             )}
                         </div>
                     </div>
+
+                    {/* Desglose de Descuento Aplicado */}
+                    {Number(sale.discountAmountUsd || 0) > 0 && (
+                        <div className="p-3.5 bg-amber-50 dark:bg-amber-950/30 border border-amber-200/80 dark:border-amber-800/60 rounded-2xl text-xs space-y-1.5">
+                            <div className="flex items-center justify-between">
+                                <span className="text-[9.5px] font-black uppercase tracking-wider text-amber-700 dark:text-amber-400">
+                                    Descuento Otorgado
+                                </span>
+                                <span className="font-outfit font-black text-amber-700 dark:text-amber-300">
+                                    -${Number(sale.discountAmountUsd || 0).toFixed(2)}
+                                    {sale.discountType === 'percentage' && sale.discountValue ? ` (${sale.discountValue}%)` : ''}
+                                </span>
+                            </div>
+                            <div className="flex flex-wrap items-center justify-between gap-1 text-[11px] text-amber-900/90 dark:text-amber-200">
+                                <span>
+                                    Motivo: <strong>{sale.discountReasonLabel || sale.discountReason || 'Sin motivo'}</strong>
+                                </span>
+                                {sale.discountAuthMode === 'admin_pin' && (
+                                    <span className="px-2 py-0.5 rounded-md bg-emerald-100 dark:bg-emerald-900/50 text-emerald-800 dark:text-emerald-300 font-bold text-[10px]">
+                                        Autorizado PIN: {sale.discountApprovedBy || 'Admin'}
+                                    </span>
+                                )}
+                                {sale.discountAuthMode === 'auto_cap' && (
+                                    <span className="px-2 py-0.5 rounded-md bg-amber-200/70 dark:bg-amber-900/60 text-amber-900 dark:text-amber-200 font-bold text-[10px]">
+                                        Autónomo ({sale.discountAppliedBy || sale.cajero || 'Cajero'})
+                                    </span>
+                                )}
+                            </div>
+                        </div>
+                    )}
 
                     {/* Desglose de Pagos Recibidos */}
                     {Array.isArray(sale.payments) && sale.payments.length > 0 && (

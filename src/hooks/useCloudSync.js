@@ -104,6 +104,8 @@ let isSyncingFromCloud = false; // true mientras aplicamos cambios de la nube �
 registerCloudSyncSetter((v) => { isSyncingFromCloud = v; });
 
 let pendingPush = {};           // Debounce: { [key]: timeoutId }
+const periodicCleanKeys = new Set(); // Claves confirmadas sin cambios locales desde el último barrido
+let periodicSweepCount = 0;
 const serializedCloudPush = createAsyncKeyQueue();
 const activeOrdinaryPushControllers = new Map(); // key -> Set<AbortController> de subidas ordinarias en cola/vuelo
 let _currentDeviceId = '';      // Device ID activo para pushCloudSync
@@ -251,6 +253,7 @@ const DEBOUNCE_LIGHT_MS = 300;
 const DEBOUNCE_HEAVY_MS = 2000;
 
 function _debouncePush(key, value) {
+    periodicCleanKeys.delete(key);
     if (pendingPush[key]) clearTimeout(pendingPush[key]);
     const deviceId = _currentDeviceId || localStorage.getItem('dj_device_id');
     const generation = cloudSyncGeneration;
@@ -1016,7 +1019,21 @@ export function useCloudSync(deviceId) {
     
     // Defensa adicional al enrutamiento de App: un monitor nunca consume
     // comandos ni emite presencia como caja, incluso sin paired_device_id.
-    useSupervisorCommands(localStorage.getItem('dj_pairing_mode') === 'monitor' ? null : deviceId);
+    const isMonitorMode = localStorage.getItem('dj_pairing_mode') === 'monitor';
+    useSupervisorCommands(isMonitorMode ? null : deviceId);
+
+    // Despacho offline-first de alertas de descuento pendientes al iniciar o reconectar
+    useEffect(() => {
+        if (isMonitorMode || !deviceId) return;
+        const flush = () => {
+            import('../utils/discountAlertPush')
+                .then(({ flushPendingDiscountAlerts }) => flushPendingDiscountAlerts())
+                .catch(() => {});
+        };
+        flush();
+        window.addEventListener('online', flush);
+        return () => window.removeEventListener('online', flush);
+    }, [deviceId, isMonitorMode]);
 
     useEffect(() => {
         const generation = ++cloudSyncGeneration;
@@ -1204,33 +1221,59 @@ export function useCloudSync(deviceId) {
             if (isSyncingFromCloud || !isCurrent() || !isCloudSyncActive || !navigator.onLine) return;
             try {
                 const lf = localStore; // mismo almacén y cola, sin eventos ni eco implícito
+                periodicSweepCount += 1;
+                // Cada 5 minutos (5 ciclos) hacemos un barrido completo de verificación;
+                // en los ciclos intermedios saltamos claves ya confirmadas sin cambios
+                // para evitar leer y serializar megabytes de IndexedDB cada 60s.
+                const isFullAuditCycle = periodicSweepCount % 5 === 1;
+                if (isFullAuditCycle) periodicCleanKeys.clear();
                 
                 // Procesar IndexedDB
                 for (const key of IDB_KEYS) {
                     if (CLOUD_SYNC_EXCLUDE.includes(key)) continue;
+                    if (!isFullAuditCycle && periodicCleanKeys.has(key)) continue;
                     const localValue = await lf.getItem(key);
                     if (!isCurrent()) return;
-                    if (!localValue) continue;
+                    if (!localValue) {
+                        periodicCleanKeys.add(key);
+                        continue;
+                    }
 
-                    if (hasSuccessfulSourcePush(key, localValue)) continue;
+                    if (hasSuccessfulSourcePush(key, localValue)) {
+                        periodicCleanKeys.add(key);
+                        continue;
+                    }
 
                     // D1: el hash lo escribe pushCloudSync solo si el upsert tuvo éxito.
-                    await pushCloudSync(key, localValue);
+                    const pushed = await pushCloudSync(key, localValue);
+                    if (pushed !== false && hasSuccessfulSourcePush(key, localValue)) {
+                        periodicCleanKeys.add(key);
+                    }
                 }
 
                 // Procesar localStorage
                 for (const key of LOCAL_KEYS) {
                     if (!isCurrent()) return;
                     if (CLOUD_SYNC_EXCLUDE.includes(key)) continue;
+                    if (!isFullAuditCycle && periodicCleanKeys.has(key)) continue;
                     const localVal = localStorage.getItem(key);
-                    if (localVal === null) continue;
+                    if (localVal === null) {
+                        periodicCleanKeys.add(key);
+                        continue;
+                    }
 
-                    if (hasSuccessfulSourcePush(key, localVal)) continue;
+                    if (hasSuccessfulSourcePush(key, localVal)) {
+                        periodicCleanKeys.add(key);
+                        continue;
+                    }
 
                     let parsed = localVal;
                     try { parsed = JSON.parse(localVal); } catch {}
                     // D1: el hash lo escribe pushCloudSync solo si el upsert tuvo éxito.
                     await pushCloudSync(key, parsed);
+                    if (hasSuccessfulSourcePush(key, localVal)) {
+                        periodicCleanKeys.add(key);
+                    }
                 }
 
                 // Fase 2B: emitir señales de cierre pendientes en `ready_to_emit` (fast-path O(1)).
@@ -1251,7 +1294,11 @@ export function useCloudSync(deviceId) {
         };
         window.addEventListener('beforeunload', handleBeforeUnload);
 
-        window.addEventListener('online', forcePushLocalData);
+        const handleOnlineReconnect = () => {
+            periodicCleanKeys.clear();
+            forcePushLocalData();
+        };
+        window.addEventListener('online', handleOnlineReconnect);
         
         // Ejecución periódica cada 60 segundos para asegurar sincronización en tiempo real
         const intervalId = setInterval(forcePushLocalData, 60000);
@@ -1416,7 +1463,7 @@ export function useCloudSync(deviceId) {
             clearTimeout(presenceTimer);
             clearTimeout(presenceDeadline);
             window.removeEventListener('beforeunload', handleBeforeUnload);
-            window.removeEventListener('online', forcePushLocalData);
+            window.removeEventListener('online', handleOnlineReconnect);
             window.removeEventListener('online', handlePresenceOnline);
             window.removeEventListener('offline', handlePresenceOffline);
             window.removeEventListener('storage', handleIdentityChange);

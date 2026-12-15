@@ -1,7 +1,7 @@
 import React from 'react';
 import { CheckCircle, Wallet, Send, X, Printer, Clock } from 'lucide-react';
 import { formatBs, formatCop } from '../../utils/calculatorUtils';
-import { mulR } from '../../utils/dinero';
+import { mulR, round0 } from '../../utils/dinero';
 import { getChangeLedger, getChangeDisplayParts } from '../../utils/changeLedger';
 import { calculatePricing } from '../../utils/productProcessor';
 import { printThermalTicket } from '../../utils/ticketGenerator';
@@ -136,6 +136,11 @@ export default function ReceiptModal({ receipt, onClose, onShareWhatsApp, curren
                                                 <span className="font-bold text-slate-700 block leading-tight">{item.name}</span>
                                                 {renderComboSubItems()}
                                                 <span className="text-xs text-slate-400">{item.isWeight ? `${item.qty.toFixed(3)} Kg` : `${item.qty} u`} × ${item.priceUsd.toFixed(2)}</span>
+                                                {Number(item.discountAmountUsd || 0) > 0 && (
+                                                    <span className="block text-[11px] font-bold text-amber-600 mt-0.5">
+                                                        Desc. artículo: -${Number(item.discountAmountUsd).toFixed(2)}
+                                                    </span>
+                                                )}
                                             </div>
                                             <div className="text-right">
                                                 <span className="font-black text-slate-900">${(item.priceUsd * item.qty).toFixed(2)}</span>
@@ -145,12 +150,18 @@ export default function ReceiptModal({ receipt, onClose, onShareWhatsApp, curren
                                 }
 
                                 if (receiptCurrencyMode === 'bs') {
+                                    const itemDiscBs = Number(item.discountAmountBs || 0) || (Number(item.discountAmountUsd || 0) > 0 ? mulR(item.discountAmountUsd, receipt.rate || 0) : 0);
                                     return (
                                         <div key={i} className="flex justify-between items-start text-sm border-b border-slate-200/50 pb-2 last:border-0 last:pb-0">
                                             <div className="flex-1 pr-4">
                                                 <span className="font-bold text-slate-700 block leading-tight">{item.name}</span>
                                                 {renderComboSubItems()}
                                                 <span className="text-xs text-slate-400">{item.isWeight ? `${item.qty.toFixed(3)} Kg` : `${item.qty} u`} × Bs {formatBs(priceBs)}</span>
+                                                {itemDiscBs > 0 && (
+                                                    <span className="block text-[11px] font-bold text-amber-600 mt-0.5">
+                                                        Desc. artículo: -Bs {formatBs(itemDiscBs)} (-${Number(item.discountAmountUsd || 0).toFixed(2)})
+                                                    </span>
+                                                )}
                                             </div>
                                             <div className="text-right">
                                                 <span className="font-black text-brand">Bs {formatBs(totalBs)}</span>
@@ -168,7 +179,7 @@ export default function ReceiptModal({ receipt, onClose, onShareWhatsApp, curren
                                             {isCop ? (
                                                 copPrimary ? (
                                                     <>
-                                                        <span className="text-xs text-slate-400">{item.isWeight ? `${item.qty.toFixed(3)} Kg` : `${item.qty} u`} × {formatCop(item.priceCop || Math.round(item.priceUsd * receipt.tasaCop))} COP</span>
+                                                        <span className="text-xs text-slate-400">{item.isWeight ? `${item.qty.toFixed(3)} Kg` : `${item.qty} u`} × {formatCop(item.priceCop || round0(mulR(item.priceUsd, receipt.tasaCop)))} COP</span>
                                                         <span className="text-xs text-slate-400 block">
                                                             <span className="text-emerald-600">${item.priceUsd.toFixed(2)} USD</span> · <span className="text-brand">{formatBs(priceBs)} Bs</span> c/u
                                                         </span>
@@ -177,7 +188,7 @@ export default function ReceiptModal({ receipt, onClose, onShareWhatsApp, curren
                                                     <>
                                                         <span className="text-xs text-slate-400">{item.isWeight ? `${item.qty.toFixed(3)} Kg` : `${item.qty} u`} × ${item.priceUsd.toFixed(2)}</span>
                                                         <span className="text-xs text-slate-400 block">
-                                                            <span className="text-amber-600">{formatCop(item.priceCop || Math.round(item.priceUsd * receipt.tasaCop))} COP</span> · <span className="text-brand">{formatBs(priceBs)} Bs</span> c/u
+                                                            <span className="text-amber-600">{formatCop(item.priceCop || round0(mulR(item.priceUsd, receipt.tasaCop)))} COP</span> · <span className="text-brand">{formatBs(priceBs)} Bs</span> c/u
                                                         </span>
                                                     </>
                                                 )
@@ -189,20 +200,20 @@ export default function ReceiptModal({ receipt, onClose, onShareWhatsApp, curren
                                             {isCop ? (
                                                 copPrimary ? (
                                                     <>
-                                                        <span className="font-black text-amber-600 dark:text-amber-400 block">{formatCop((item.priceCop || Math.round(item.priceUsd * receipt.tasaCop)) * item.qty)} COP</span>
-                                                        <span className="text-xs text-emerald-600">${(item.priceUsd * item.qty).toFixed(2)}</span>
+                                                        <span className="font-black text-amber-600 dark:text-amber-400 block">{formatCop(mulR(item.priceCop || round0(mulR(item.priceUsd, receipt.tasaCop)), item.qty))} COP</span>
+                                                        <span className="text-xs text-emerald-600">${mulR(item.priceUsd, item.qty).toFixed(2)}</span>
                                                         <span className="text-xs text-brand block">{formatBs(totalBs)} Bs</span>
                                                     </>
                                                 ) : (
                                                     <>
-                                                        <span className="font-black text-slate-900 block">${(item.priceUsd * item.qty).toFixed(2)}</span>
-                                                        <span className="text-xs text-amber-600">{formatCop((item.priceCop || Math.round(item.priceUsd * receipt.tasaCop)) * item.qty)} COP</span>
+                                                        <span className="font-black text-slate-900 block">${mulR(item.priceUsd, item.qty).toFixed(2)}</span>
+                                                        <span className="text-xs text-amber-600">{formatCop(mulR(item.priceCop || round0(mulR(item.priceUsd, receipt.tasaCop)), item.qty))} COP</span>
                                                         <span className="text-xs text-brand block">{formatBs(totalBs)} Bs</span>
                                                     </>
                                                 )
                                             ) : (
                                                 <>
-                                                    <span className="font-black text-slate-900 block">${(item.priceUsd * item.qty).toFixed(2)}</span>
+                                                    <span className="font-black text-slate-900 block">${mulR(item.priceUsd, item.qty).toFixed(2)}</span>
                                                     <span className="text-xs text-brand block">{formatBs(totalBs)} Bs</span>
                                                 </>
                                             )}
@@ -211,6 +222,39 @@ export default function ReceiptModal({ receipt, onClose, onShareWhatsApp, curren
                                 );
                             })}
                         </div>
+
+                        {(Number(receipt.discountAmountUsd || 0) > 0 || Number(receipt.discountAmountBs || 0) > 0) && (() => {
+                            const discUsd = Number(receipt.discountAmountUsd || 0);
+                            const discBs = Number(receipt.discountAmountBs || 0) || mulR(discUsd, receipt.rate || 0);
+                            const subUsd = Number(receipt.cartSubtotalUsd || ((receipt.totalUsd || 0) + discUsd));
+                            const subBs = (receipt.totalBs || 0) + discBs;
+                            return (
+                                <div className="mt-4 pt-3 border-t border-dashed border-slate-300 space-y-1 text-xs">
+                                    <div className="flex justify-between text-slate-500 font-semibold">
+                                        <span>Subtotal:</span>
+                                        <span>
+                                            {receiptCurrencyMode === 'usd'
+                                                ? `$${subUsd.toFixed(2)}`
+                                                : receiptCurrencyMode === 'bs'
+                                                    ? `Bs ${formatBs(subBs)}`
+                                                    : `$${subUsd.toFixed(2)} · Bs ${formatBs(subBs)}`}
+                                        </span>
+                                    </div>
+                                    <div className="flex justify-between text-amber-700 font-black bg-amber-50 border border-amber-200/80 rounded-lg px-2.5 py-1.5">
+                                        <span>
+                                            Descuento{receipt.discountReasonLabel ? ` (${receipt.discountReasonLabel})` : ''}:
+                                        </span>
+                                        <span>
+                                            {receiptCurrencyMode === 'usd'
+                                                ? `-$${discUsd.toFixed(2)}`
+                                                : receiptCurrencyMode === 'bs'
+                                                    ? `-Bs ${formatBs(discBs)} (-$${discUsd.toFixed(2)})`
+                                                    : `-$${discUsd.toFixed(2)} · -Bs ${formatBs(discBs)}`}
+                                        </span>
+                                    </div>
+                                </div>
+                            );
+                        })()}
 
                         {receipt.payments && receipt.payments.length > 0 && (
                             <div className="mt-4 pt-4 border-t border-slate-200 text-sm">

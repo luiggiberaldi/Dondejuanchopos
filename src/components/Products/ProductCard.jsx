@@ -6,7 +6,7 @@ import { formatUsd, formatBs, formatCop, smartCashRounding, getCop, getUsd, getP
 import { calculateComboStock, calculatePricing } from '../../utils/productProcessor';
 import { showToast } from '../Toast';
 
-export default function ProductCard({
+const ProductCard = React.memo(function ProductCard({
     product: p,
     effectiveRate,
     bcvRate,
@@ -550,4 +550,6 @@ ${showSecondary ? `[PRECIO SECUNDARIO]
             </div>
         </div >
     );
-}
+});
+
+export default ProductCard;

@@ -41,7 +41,11 @@ export function useMonitorShiftMetrics({
     const [paymentMethodsVersion, setPaymentMethodsVersion] = useState(0);
 
     useEffect(() => {
-        const timer = setInterval(() => setNowTick(Date.now()), 30000);
+        // Actualizar cada 60s (el texto muestra minutos) y pausar cuando la pestaña está oculta
+        const timer = setInterval(() => {
+            if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+            setNowTick(Date.now());
+        }, 60000);
         return () => clearInterval(timer);
     }, []);
 
@@ -145,12 +149,17 @@ export function useMonitorShiftMetrics({
             bs += getEffectiveSaleTotalBs(s, products, effectiveRate, bcvRate);
         });
 
-        // Calcular ganancia estimada si los productos tienen costo
+        // Calcular ganancia estimada si los productos tienen costo (índice O(P) en vez de find por ítem)
+        const productById = new Map();
+        for (let i = 0; i < (products || []).length; i++) {
+            const p = products[i];
+            if (p && p.id != null) productById.set(p.id, p);
+        }
         let costSum = 0;
         validSales.forEach(s => {
             if (!s.items) return;
             s.items.forEach(item => {
-                const prod = products.find(p => p.id === item.productId || p.id === item.id);
+                const prod = productById.get(item.productId) || productById.get(item.id);
                 if (prod && (prod.costUsd || prod.costPrice)) {
                     costSum += (prod.costUsd || prod.costPrice) * item.qty;
                 }

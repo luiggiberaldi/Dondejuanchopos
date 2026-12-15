@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useRef, useMemo, useDeferredValue } from 'react';
 // v1.2.0: useReveal hook para animaciones reveal-on-scroll (design system "Precios al Día")
 import { useReveal } from '../hooks/useReveal';
 import { Users, Plus, Search, User, X, Trash2, Pencil, Phone, RefreshCw, Save, ArrowDownRight, ArrowUpRight, Clock, CheckCircle2, CreditCard, ShoppingBag, Truck, Smartphone, Calendar, BriefcaseBusiness, RotateCcw } from 'lucide-react';
@@ -114,17 +114,22 @@ export default function CustomersView({ triggerHaptic, rates, isActive }) {
         setActivePaymentMethods(savedMethods);
     };
 
-    useEffect(() => {
-        loadData();
-    }, []);
+    const isActiveRef = useRef(Boolean(isActive));
+    const hasLoadedOnceRef = useRef(false);
+    const dirtyRef = useRef(false);
+    isActiveRef.current = Boolean(isActive);
 
-    // Re-sincronizar cuando el usuario navega a esta tab para reflejar cambios
-    // realizados por otras vistas (e.g. ventas fiadas, abonos desde el ticket)
+    // Cargar al activarse la pestaña (primera vez o si hubo ventas mientras estaba oculta)
     useEffect(() => {
-        if (isActive) loadData();
+        if (!isActive) return;
+        if (!hasLoadedOnceRef.current || dirtyRef.current) {
+            hasLoadedOnceRef.current = true;
+            dirtyRef.current = false;
+            loadData();
+        }
     }, [isActive]);
 
-    // Escuchar eventos de actualización de clientes y ventas
+    // Escuchar eventos de actualización de clientes y ventas (diferidos si la pestaña está oculta)
     useEffect(() => {
         const handleStorageUpdate = (e) => {
             if (e.detail?.key === 'bodega_customers_v1' && Array.isArray(e.detail?.value)) {
@@ -132,6 +137,10 @@ export default function CustomersView({ triggerHaptic, rates, isActive }) {
             }
         };
         const handleSalesUpdate = () => {
+            if (!isActiveRef.current) {
+                dirtyRef.current = true;
+                return;
+            }
             loadData();
         };
         window.addEventListener('app_storage_update', handleStorageUpdate);
@@ -151,17 +160,20 @@ export default function CustomersView({ triggerHaptic, rates, isActive }) {
         window.dispatchEvent(new CustomEvent('app_storage_update', { detail: { key: 'bodega_customers_v1', value: updatedCustomers } }));
     };
 
-    const filteredCustomers = customers.filter(c => {
-        const term = searchTerm.toLowerCase();
-        const matchesSearch = (c.name && c.name.toLowerCase().includes(term)) ||
-            (c.phone && c.phone.includes(term)) ||
-            (c.documentId && c.documentId.toLowerCase().includes(term)) ||
-            (c.code && c.code.toLowerCase().includes(term));
-        if (!matchesSearch) return false;
-        if (filterType === 'deuda') return (c.deuda || 0) > 0.01;
-        if (filterType === 'favor') return (c.favor || c.saldoFavor || 0) > 0.01 || (c.deuda || 0) < -0.01;
-        return true;
-    });
+    const deferredSearchTerm = useDeferredValue(searchTerm);
+    const filteredCustomers = useMemo(() => {
+        const term = deferredSearchTerm.toLowerCase();
+        return customers.filter(c => {
+            const matchesSearch = (c.name && c.name.toLowerCase().includes(term)) ||
+                (c.phone && c.phone.includes(term)) ||
+                (c.documentId && c.documentId.toLowerCase().includes(term)) ||
+                (c.code && c.code.toLowerCase().includes(term));
+            if (!matchesSearch) return false;
+            if (filterType === 'deuda') return (c.deuda || 0) > 0.01;
+            if (filterType === 'favor') return (c.favor || c.saldoFavor || 0) > 0.01 || (c.deuda || 0) < -0.01;
+            return true;
+        });
+    }, [customers, deferredSearchTerm, filterType]);
 
     const {
         currentPage,

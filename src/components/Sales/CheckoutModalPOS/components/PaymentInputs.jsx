@@ -2,6 +2,7 @@ import React from 'react';
 import {
     DollarSign, Banknote, Smartphone, CreditCard, Wallet, Send, Bitcoin, Zap, Hash
 } from 'lucide-react';
+import { divR } from '../../../../utils/dinero';
 
 const ICON_MAP = { CreditCard, Smartphone, Banknote, Wallet, Send, Bitcoin, DollarSign };
 
@@ -44,7 +45,7 @@ const InputPago = React.memo(React.forwardRef(({
     const isActive = value && parseFloat(value) > 0;
     const showRef = requiereRef && isActive;
     const equivalenciaUSD = moneda === 'BS' && isActive && tasa > 0
-        ? (parseFloat(value) / tasa).toFixed(2)
+        ? divR(parseFloat(value) || 0, tasa).toFixed(2)
         : null;
 
     return (

@@ -40,10 +40,12 @@ export default function PaymentFooter({
                     <>Corrija el precio Bs</>
                 ) : vueltoIncompleto ? (
                     <><Wallet size={20} /> REGISTRE EL VUELTO</>
+                ) : modo === 'credito' && !clienteSeleccionado ? (
+                    <><Wallet size={20} /> SELECCIONA UN CLIENTE</>
                 ) : modo === 'credito' ? (
                     <><Wallet size={20} /> {totalPagadoGlobalUSD > 0.01 ? 'PROCESAR CON ABONO' : 'FIAR TOTALMENTE'}</>
                 ) : (
-                    <><CheckCircle size={20} /> PAGAR (LISTO)</>
+                    <><CheckCircle size={20} /> COBRAR</>
                 )}
             </button>
         </div>

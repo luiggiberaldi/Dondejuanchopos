@@ -1,5 +1,6 @@
 import React, { useMemo, useState, useEffect } from 'react';
 import { ArrowLeft, ChevronLeft, X } from 'lucide-react';
+import { sumR } from '../../utils/dinero';
 
 const CLOSES_PER_PAGE = 15;
 const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
@@ -359,6 +360,25 @@ export default function MonitorCierresTab({ AlertTriangle, ChevronRight, Downloa
                                             </span>
                                         </div>
                                     </div>
+
+                                    {/* Resumen de Descuentos del Cierre */}
+                                    {(() => {
+                                        const cierreDiscSales = (activeC.sales || []).filter(
+                                            s => s && s.status !== 'ANULADA' && !s.anulada && Number(s.discountAmountUsd || 0) > 0
+                                        );
+                                        if (cierreDiscSales.length === 0) return null;
+                                        const totalDiscUsd = sumR(cierreDiscSales.map(s => Number(s.discountAmountUsd || 0)));
+                                        return (
+                                            <div className="flex items-center justify-between px-4 py-2.5 bg-amber-50 dark:bg-amber-950/30 border border-amber-200/70 dark:border-amber-800/50 rounded-2xl text-xs">
+                                                <span className="font-bold text-amber-800 dark:text-amber-300">
+                                                    Descuentos otorgados en este cierre ({cierreDiscSales.length} {cierreDiscSales.length === 1 ? 'venta' : 'ventas'})
+                                                </span>
+                                                <strong className="font-outfit font-black text-amber-700 dark:text-amber-300">
+                                                    -${totalDiscUsd.toFixed(2)}
+                                                </strong>
+                                            </div>
+                                        );
+                                    })()}
 
                                     {/* Botón de Acción Remota: Reabrir Turno (Solo en el cierre más reciente y si la caja está cerrada) */}
                                     {!shiftStatusInfo.isOpen && isLatestClose && (

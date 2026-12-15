@@ -1,4 +1,3 @@
-import { jsPDF } from 'jspdf';
 import { formatBs, formatCop, formatUsd } from './calculatorUtils';
 import { getPaymentLabel, toTitleCase } from '../config/paymentMethods';
 import { round2, mulR, divR } from './dinero';
@@ -28,6 +27,7 @@ export async function generateDailyClosePDF({
     tasaCop: tasaCopParam,
     action = 'share', // 'share' | 'print' | 'download'
 }) {
+    const { jsPDF } = await import('jspdf');
     const now = new Date();
     const usdLabel = '$';
     const fmtUsd = (v) => `$${formatUsd(v)}`;

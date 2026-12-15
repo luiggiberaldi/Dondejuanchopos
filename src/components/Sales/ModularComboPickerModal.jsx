@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
-import { Gift, CheckCircle, Package, Plus, Minus, Zap, RotateCcw, Beer } from 'lucide-react';
+import { Gift, CheckCircle, Package, Plus, Minus, Zap, RotateCcw, Beer, Shuffle } from 'lucide-react';
 import { Modal } from '../Modal';
+import { mulR, round0 } from '../../utils/dinero';
 
 export default function ModularComboPickerModal({
     isOpen,
@@ -199,7 +200,7 @@ export default function ModularComboPickerModal({
 
     const priceBs = combo.priceBsManual != null && combo.priceBsManual > 0
         ? combo.priceBsManual
-        : Math.round((combo.priceUsd || 0) * effectiveRate);
+        : round0(mulR(combo.priceUsd || 0, effectiveRate));
 
     return (
         <Modal isOpen={isOpen} onClose={onClose} title="" size="max-w-lg">
@@ -215,7 +216,7 @@ export default function ModularComboPickerModal({
                                 {combo.name}
                             </h3>
                             <p className="text-xs text-purple-600 dark:text-purple-400 font-bold">
-                                Combo Modular Híbrido
+                                Combo armable
                             </p>
                         </div>
                     </div>
@@ -301,8 +302,9 @@ export default function ModularComboPickerModal({
                                 {/* Group header & progress */}
                                 <div>
                                     <div className="flex justify-between items-center mb-1">
-                                        <span className="font-black text-sm text-slate-800 dark:text-white capitalize">
-                                            🔀 {group.title}
+                                        <span className="font-black text-sm text-slate-800 dark:text-white capitalize flex items-center gap-1.5">
+                                            <Shuffle size={14} className="text-purple-500 shrink-0" />
+                                            <span>{group.title}</span>
                                         </span>
                                         <div className="flex items-center gap-1.5">
                                             {currentTotal > 0 && (
@@ -377,9 +379,9 @@ export default function ModularComboPickerModal({
                                                             type="button"
                                                             onClick={() => handleClearProduct(group.id, pid)}
                                                             title={`Quitar las ${qtySelected} unidades de este producto`}
-                                                            className="px-2 py-1 rounded-lg text-[10px] font-black bg-rose-50 dark:bg-rose-950/60 text-rose-600 dark:text-rose-300 hover:bg-rose-600 hover:text-white dark:hover:bg-rose-600 border border-rose-200 dark:border-rose-800/80 transition-all active:scale-95 flex items-center gap-1 shadow-xs cursor-pointer"
+                                                            className="min-h-[40px] px-2.5 py-1.5 rounded-xl text-[11px] font-black bg-rose-50 dark:bg-rose-950/60 text-rose-600 dark:text-rose-300 hover:bg-rose-600 hover:text-white dark:hover:bg-rose-600 border border-rose-200 dark:border-rose-800/80 transition-all active:scale-95 flex items-center gap-1 shadow-xs cursor-pointer"
                                                         >
-                                                            <RotateCcw size={10} />
+                                                            <RotateCcw size={12} />
                                                             <span>Quitar</span>
                                                         </button>
                                                     )}
@@ -390,22 +392,22 @@ export default function ModularComboPickerModal({
                                                             type="button"
                                                             onClick={() => handleFillRemaining(group.id, pid)}
                                                             title={`Asignar ${allowNegativeStock ? reqQty - (currentTotal - qtySelected) : Math.min(reqQty - (currentTotal - qtySelected), stock)} unidades con 1 solo clic`}
-                                                            className="px-2 py-1 rounded-lg text-[10px] font-black bg-purple-100 dark:bg-purple-950/60 text-purple-700 dark:text-purple-300 hover:bg-purple-600 hover:text-white dark:hover:bg-purple-600 border border-purple-200 dark:border-purple-800/80 transition-all active:scale-95 flex items-center gap-1 shadow-xs cursor-pointer"
+                                                            className="min-h-[40px] px-2.5 py-1.5 rounded-xl text-[11px] font-black bg-purple-100 dark:bg-purple-950/60 text-purple-700 dark:text-purple-300 hover:bg-purple-600 hover:text-white dark:hover:bg-purple-600 border border-purple-200 dark:border-purple-800/80 transition-all active:scale-95 flex items-center gap-1 shadow-xs cursor-pointer"
                                                         >
-                                                            <Zap size={10} className="fill-current" />
+                                                            <Zap size={12} className="fill-current" />
                                                             <span>+{allowNegativeStock ? reqQty - (currentTotal - qtySelected) : Math.min(reqQty - (currentTotal - qtySelected), stock)}</span>
                                                         </button>
                                                     )}
 
                                                     {/* Stepper +/- */}
-                                                    <div className="flex items-center gap-0.5 bg-white dark:bg-slate-900 p-0.5 rounded-lg border border-slate-200 dark:border-slate-700">
+                                                    <div className="flex items-center gap-0.5 bg-white dark:bg-slate-900 p-0.5 rounded-xl border border-slate-200 dark:border-slate-700">
                                                         <button
                                                             type="button"
                                                             onClick={() => handleUpdateQty(group.id, pid, -1)}
                                                             disabled={qtySelected === 0}
-                                                            className="w-6.5 h-6.5 rounded-md flex items-center justify-center text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-30"
+                                                            className="w-10 h-10 rounded-lg flex items-center justify-center text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-30"
                                                         >
-                                                            <Minus size={11} strokeWidth={3} />
+                                                            <Minus size={14} strokeWidth={3} />
                                                         </button>
                                                         <input
                                                             type="number"
@@ -415,15 +417,15 @@ export default function ModularComboPickerModal({
                                                             placeholder="0"
                                                             onChange={(e) => handleDirectQtyChange(group.id, pid, e.target.value)}
                                                             onFocus={(e) => e.target.select()}
-                                                            className="w-8 text-center text-xs font-black text-purple-600 dark:text-purple-400 bg-slate-50/80 dark:bg-slate-800/80 outline-none focus:ring-2 focus:ring-purple-500/50 rounded-md py-0.5 px-0.5 [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none cursor-text selection:bg-purple-200"
+                                                            className="w-10 h-10 text-center text-xs font-black text-purple-600 dark:text-purple-400 bg-slate-50/80 dark:bg-slate-800/80 outline-none focus:ring-2 focus:ring-purple-500/50 rounded-lg py-1 px-0.5 [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none cursor-text selection:bg-purple-200"
                                                         />
                                                         <button
                                                             type="button"
                                                             onClick={() => handleUpdateQty(group.id, pid, 1)}
                                                             disabled={!canAdd}
-                                                            className="w-6.5 h-6.5 rounded-md flex items-center justify-center text-white bg-purple-600 hover:bg-purple-700 disabled:opacity-30 disabled:bg-slate-300 dark:disabled:bg-slate-700"
+                                                            className="w-10 h-10 rounded-lg flex items-center justify-center text-white bg-purple-600 hover:bg-purple-700 disabled:opacity-30 disabled:bg-slate-300 dark:disabled:bg-slate-700"
                                                         >
-                                                            <Plus size={11} strokeWidth={3} />
+                                                            <Plus size={14} strokeWidth={3} />
                                                         </button>
                                                     </div>
                                                 </div>
@@ -436,8 +438,8 @@ export default function ModularComboPickerModal({
                     })}
                 </div>
 
-                {/* Footer action */}
-                <div className="pt-2 border-t border-slate-100 dark:border-slate-800 flex gap-3">
+                {/* Footer action — pie fijo en 768px */}
+                <div className="sticky bottom-0 z-10 bg-white dark:bg-slate-900 -mx-4 sm:-mx-6 px-4 sm:px-6 py-3 -mb-8 border-t border-slate-100 dark:border-slate-800 flex gap-3 shadow-[0_-4px_12px_rgba(0,0,0,0.04)]">
                     <button
                         type="button"
                         onClick={onClose}

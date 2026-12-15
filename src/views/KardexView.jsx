@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useRef } from 'react';
+import React, { useState, useEffect, useMemo, useRef, useDeferredValue } from 'react';
 import {
     FileText, Search, Download, ArrowUpRight, ArrowDownRight,
     RefreshCw, Layers, DollarSign, Package, User, Clock, AlertTriangle, ShieldCheck
@@ -7,8 +7,10 @@ import { getKardexHistory, seedInitialKardexIfEmpty } from '../services/kardexSe
 import { filterKardexByLocalDate, calculateInventoryValue, buildKardexCsv } from '../utils/kardexScope';
 import { useProductContext } from '../context/ProductContext';
 import { useAuthStore } from '../hooks/store/useAuthStore';
+import { usePagination } from '../hooks/usePagination';
+import PaginationBar from '../components/PaginationBar';
 
-export default function KardexView() {
+export default function KardexView({ isActive = true } = {}) {
     const { products } = useProductContext();
     const activeUser = useAuthStore(state => state.usuarioActivo);
     const [kardexList, setKardexList] = useState([]);
@@ -22,6 +24,10 @@ export default function KardexView() {
     const [fechaHasta, setFechaHasta] = useState('');
 
     const hasSeededRef = useRef(false);
+    const isActiveRef = useRef(Boolean(isActive));
+    const hasLoadedOnceRef = useRef(false);
+    const dirtyRef = useRef(false);
+    isActiveRef.current = Boolean(isActive);
 
     const loadKardex = async () => {
         setLoading(true);
@@ -36,6 +42,8 @@ export default function KardexView() {
             } else {
                 setKardexList(history);
             }
+            hasLoadedOnceRef.current = true;
+            dirtyRef.current = false;
         } catch (e) {
             console.error('[KardexView] Error al cargar Kardex:', e);
         } finally {
@@ -44,24 +52,55 @@ export default function KardexView() {
     };
 
     useEffect(() => {
-        loadKardex();
-        const handleKardexRecorded = () => loadKardex();
+        if (!isActive) return;
+        if (!hasLoadedOnceRef.current || dirtyRef.current) {
+            loadKardex();
+        }
+    }, [isActive]);
+
+    useEffect(() => {
+        const handleKardexRecorded = () => {
+            if (!isActiveRef.current) {
+                dirtyRef.current = true;
+                return;
+            }
+            loadKardex();
+        };
         window.addEventListener('kardex_movement_recorded', handleKardexRecorded);
         return () => window.removeEventListener('kardex_movement_recorded', handleKardexRecorded);
     }, []);
 
-    // Filtrar movimientos.
+    // Filtrar movimientos con búsqueda diferida para mantener el teclado fluido.
     // `fechaExacta` muestra TODOS los movimientos de ese día; si está definida,
     // tiene prioridad sobre el rango Desde/Hasta.
+    const deferredSearchQuery = useDeferredValue(searchQuery);
     const filteredMovements = useMemo(() => {
         return filterKardexByLocalDate(kardexList, {
-            query: searchQuery,
+            query: deferredSearchQuery,
             tipo: tipoFilter,
             fechaExacta,
             fechaDesde,
             fechaHasta,
         });
-    }, [kardexList, searchQuery, tipoFilter, fechaExacta, fechaDesde, fechaHasta]);
+    }, [kardexList, deferredSearchQuery, tipoFilter, fechaExacta, fechaDesde, fechaHasta]);
+
+    const {
+        currentPage,
+        totalPages,
+        paginatedItems: paginatedMovements,
+        goNext,
+        goPrev,
+        resetPage,
+        hasNext,
+        hasPrev,
+        startIndex,
+        endIndex,
+        totalItems,
+    } = usePagination(filteredMovements, 50);
+
+    useEffect(() => {
+        resetPage();
+    }, [deferredSearchQuery, tipoFilter, fechaExacta, fechaDesde, fechaHasta]);
 
     const clearFilters = () => {
         setSearchQuery('');
@@ -352,7 +391,7 @@ export default function KardexView() {
                                     </td>
                                 </tr>
                             ) : (
-                                filteredMovements.map(m => {
+                                paginatedMovements.map(m => {
                                     const isPositive = Number(m.cantidad) > 0;
                                     return (
                                         <tr key={m.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40 transition-colors">
@@ -408,6 +447,21 @@ export default function KardexView() {
                         </tbody>
                     </table>
                 </div>
+                {totalPages > 1 && (
+                    <div className="px-4 py-3 border-t border-slate-200 dark:border-slate-800">
+                        <PaginationBar
+                            currentPage={currentPage}
+                            totalPages={totalPages}
+                            totalItems={totalItems}
+                            startIndex={startIndex}
+                            endIndex={endIndex}
+                            hasNext={hasNext}
+                            hasPrev={hasPrev}
+                            onNext={goNext}
+                            onPrev={goPrev}
+                        />
+                    </div>
+                )}
             </div>
         </div>
     );

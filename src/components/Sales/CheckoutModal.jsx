@@ -2,7 +2,7 @@ import React, { useState, useCallback, useEffect } from 'react';
 import { X, Users, Receipt, Wallet, ArrowLeftRight, AlertTriangle, Smartphone, Lock, LayoutGrid } from 'lucide-react';
 import CasheaIcon from '../CasheaIcon';
 import { formatBs, formatCop } from '../../utils/calculatorUtils';
-import { mulR, divR, subR, round2 } from '../../utils/dinero';
+import { mulR, divR, subR, round2, round0 } from '../../utils/dinero';
 import { useCheckoutCalculations } from '../../hooks/useCheckoutCalculations';
 import CheckoutPaymentBars from './CheckoutPaymentBars';
 import CheckoutCustomerPicker from './CheckoutCustomerPicker';
@@ -57,6 +57,7 @@ export default function CheckoutModal({
         handleBarChange,
         fillBar,
         handleConfirm,
+        isSubmitting,
         paymentWarning,
         confirmWarning,
         dismissWarning,
@@ -143,7 +144,7 @@ export default function CheckoutModal({
                         {copEnabled && tasaCop > 0 ? (
                             copPrimary ? (
                                 <span className={`text-xl sm:text-2xl font-black ${discountData?.active ? 'text-emerald-600 dark:text-emerald-400' : 'text-amber-600 dark:text-amber-400'}`}>
-                                    {formatCop(cartTotalCop || Math.round(cartTotalUsd * tasaCop))} COP
+                                    {formatCop(cartTotalCop || round0(mulR(cartTotalUsd, tasaCop)))} COP
                                 </span>
                             ) : (
                                 <span className={`text-xl sm:text-2xl font-black ${discountData?.active ? 'text-emerald-600 dark:text-emerald-400' : 'text-slate-900 dark:text-white'}`}>
@@ -176,7 +177,7 @@ export default function CheckoutModal({
                             </span>
                         ) : (
                             <span className="text-xs font-bold text-slate-500 dark:text-slate-400">
-                                {formatCop(cartTotalCop || Math.round(cartTotalUsd * tasaCop))} COP · Bs {formatBs(cartTotalBs)}
+                                {formatCop(cartTotalCop || round0(mulR(cartTotalUsd, tasaCop)))} COP · Bs {formatBs(cartTotalBs)}
                             </span>
                         )
                     ) : (
@@ -396,7 +397,7 @@ export default function CheckoutModal({
                                             const v = e.target.value;
                                             const usd = Math.min(Math.max(0, parseFloat(v) || 0), changeUsd);
                                             setChangeUsdGiven(v);
-                                            setChangeBsGiven(Math.max(0, mulR(subR(changeUsd, usd), effectiveRate)).toFixed(0));
+                                            setChangeBsGiven(String(round0(Math.max(0, mulR(subR(changeUsd, usd), effectiveRate)))));
                                         }}
                                         className="w-full py-1.5 pl-2.5 pr-14 rounded-lg border border-emerald-200 dark:border-emerald-700 bg-white dark:bg-slate-900 font-bold text-xs text-slate-800 dark:text-white outline-none focus:ring-1 focus:ring-emerald-500"
                                     />
@@ -426,7 +427,7 @@ export default function CheckoutModal({
                                         className="w-full py-1.5 pl-2.5 pr-14 rounded-lg border border-surface-300 dark:border-surface-700 bg-white dark:bg-slate-900 font-bold text-xs text-slate-800 dark:text-white outline-none focus:ring-1 focus:ring-brand"
                                     />
                                     <button
-                                        onClick={() => { setChangeUsdGiven('0'); setChangeBsGiven(mulR(changeUsd, effectiveRate).toFixed(0)); }}
+                                        onClick={() => { setChangeUsdGiven('0'); setChangeBsGiven(String(round0(mulR(changeUsd, effectiveRate)))); }}
                                         className="absolute right-1 top-1/2 -translate-y-1/2 text-[9px] font-black bg-brand-light dark:bg-surface-800/40 text-brand-dark dark:text-brand px-1.5 py-0.5 rounded hover:bg-brand-light active:scale-95 transition-all"
                                     >
                                         Todo Bs
@@ -463,7 +464,7 @@ export default function CheckoutModal({
                                 handleConfirm();
                             }
                         }}
-                        disabled={pricingErrors.length > 0 || rateError || copRateError || (!isPaid && casheaActive) || (!selectedCustomerId && remainingUsd > 0.01)}
+                        disabled={isSubmitting || pricingErrors.length > 0 || rateError || copRateError || (!isPaid && casheaActive) || (!selectedCustomerId && remainingUsd > 0.01)}
                         className={`w-full py-4 text-white font-black text-base rounded-2xl shadow-lg transition-all tracking-wide flex items-center justify-center gap-2 ${
                             rateError || copRateError
                                 ? 'bg-red-500/80 cursor-not-allowed shadow-none'
@@ -476,7 +477,9 @@ export default function CheckoutModal({
                                         : 'bg-slate-300 dark:bg-slate-800 text-slate-500 shadow-none cursor-not-allowed'
                         }`}
                     >
-                        {rateError || copRateError ? (
+                        {isSubmitting ? (
+                            <>Procesando...</>
+                        ) : rateError || copRateError ? (
                             <><AlertTriangle size={18} /> ERROR DE TASA</>
                         ) : isPaid ? (
                             casheaActive ? (
@@ -540,8 +543,8 @@ export default function CheckoutModal({
                                     casheaActive ? 'text-purple-500/70' : 'text-amber-500/70'
                                 }`}>
                                     {casheaActive
-                                        ? `${formatBs(casheaAmountUsd * safeRate)} Bs`
-                                        : (copEnabled && tasaCop > 0 ? (copPrimary ? `$${remainingUsd.toFixed(2)} · ${formatBs(remainingBs)} Bs` : `${formatCop(remainingUsd * tasaCop)} COP · ${formatBs(remainingBs)} Bs`) : `${formatBs(remainingBs)} Bs`)
+                                        ? `${formatBs(mulR(casheaAmountUsd, safeRate))} Bs`
+                                        : (copEnabled && tasaCop > 0 ? (copPrimary ? `$${remainingUsd.toFixed(2)} · ${formatBs(remainingBs)} Bs` : `${formatCop(mulR(remainingUsd, tasaCop))} COP · ${formatBs(remainingBs)} Bs`) : `${formatBs(remainingBs)} Bs`)
                                     }
                                 </p>
                             </div>
@@ -561,7 +564,7 @@ export default function CheckoutModal({
                                 </p>
                                 {casheaActive ? (
                                     <p className="text-[11px] sm:text-xs text-slate-500 dark:text-slate-400">
-                                        El cliente abona la cuota inicial de <span className="font-bold text-purple-600 dark:text-purple-400">${round2(cartTotalUsd - casheaAmountUsd).toFixed(2)}</span> en caja. El restante queda financiado.
+                                        El cliente abona la cuota inicial de <span className="font-bold text-purple-600 dark:text-purple-400">${subR(cartTotalUsd, casheaAmountUsd).toFixed(2)}</span> en caja. El restante queda financiado.
                                     </p>
                                 ) : (
                                     <>
@@ -595,14 +598,15 @@ export default function CheckoutModal({
                                 Cancelar
                             </button>
                             <button
+                                disabled={isSubmitting}
                                 onClick={() => { setConfirmFiar(false); handleConfirm(); }}
-                                className={`flex-1 py-3.5 sm:py-4 font-black text-sm sm:text-base text-white rounded-xl shadow-lg active:scale-95 transition-all ${
+                                className={`flex-1 py-3.5 sm:py-4 font-black text-sm sm:text-base text-white rounded-xl shadow-lg active:scale-95 transition-all disabled:opacity-50 disabled:cursor-not-allowed ${
                                     casheaActive
                                         ? 'bg-purple-600 hover:bg-purple-700 shadow-purple-500/25'
                                         : 'bg-amber-500 hover:bg-amber-600 shadow-amber-500/25'
                                 }`}
                             >
-                                {casheaActive ? 'Confirmar Cashea' : 'Confirmar fiado'}
+                                {isSubmitting ? 'Procesando...' : (casheaActive ? 'Confirmar Cashea' : 'Confirmar fiado')}
                             </button>
                         </div>
                     </div>

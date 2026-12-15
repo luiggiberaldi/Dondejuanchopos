@@ -24,6 +24,7 @@ const PaymentLeftColumn = ({
     totalPagadoGlobalUSD,
     faltaPorPagar,
     faltaPorPagarBS,
+    faltaPorPagarUsdDirect = faltaPorPagar,
     cambioUSD,
     cambioBS = 0,
     changeTotalBs = cambioBS,
@@ -186,15 +187,26 @@ const PaymentLeftColumn = ({
                     </div>
 
                     {/* Falta por pagar */}
-                    {isPending && (
-                        <div className="flex flex-col justify-center items-center text-center p-5 rounded-xl border-2 border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 shadow-sm transition-all">
-                            <p className="text-[10px] font-extrabold uppercase tracking-widest text-slate-500 dark:text-slate-400">Falta por Pagar</p>
-                            <p className="text-4xl lg:text-5xl font-black text-slate-800 dark:text-white my-2">${faltaPorPagar.toFixed(2)}</p>
-                            <div className="text-lg font-black text-[#01696f] dark:text-[#1ce2ee]">
-                                Bs {faltaPorPagarBS.toLocaleString('es-VE', { minimumFractionDigits: 2 })}
+                    {isPending && (() => {
+                        const isMixedDualDiff = paymentRegime === 'PURE_BS'
+                            && totalPagadoGlobalUSD > 0.009
+                            && Math.abs(subR(faltaPorPagar, faltaPorPagarUsdDirect)) > 0.01;
+                        const displayUsd = isMixedDualDiff ? faltaPorPagarUsdDirect : faltaPorPagar;
+                        return (
+                            <div className="flex flex-col justify-center items-center text-center p-5 rounded-xl border-2 border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 shadow-sm transition-all">
+                                <p className="text-[10px] font-extrabold uppercase tracking-widest text-slate-500 dark:text-slate-400">Falta por Pagar</p>
+                                <p className="text-4xl lg:text-5xl font-black text-slate-800 dark:text-white my-2">${displayUsd.toFixed(2)}</p>
+                                <div className="text-lg font-black text-[#01696f] dark:text-[#1ce2ee]">
+                                    Bs {faltaPorPagarBS.toLocaleString('es-VE', { minimumFractionDigits: 2 })}
+                                </div>
+                                {isMixedDualDiff && (
+                                    <p className="text-[10px] font-bold text-slate-400 dark:text-slate-500 mt-1.5">
+                                        Si completa en $: ${faltaPorPagarUsdDirect.toFixed(2)} · en Bs: {faltaPorPagarBS.toLocaleString('es-VE', { minimumFractionDigits: 2 })} Bs
+                                    </p>
+                                )}
                             </div>
-                        </div>
-                    )}
+                        );
+                    })()}
 
                     {/* Vuelto */}
                     {isPaid && cambioUSD > 0.009 && (
@@ -229,7 +241,7 @@ const PaymentLeftColumn = ({
                                                 }
                                             }}
                                             placeholder="0.00"
-                                            className="w-full py-1.5 pl-2 pr-12 rounded-lg border border-emerald-300 dark:border-emerald-700 bg-white dark:bg-slate-900 font-bold text-xs text-slate-800 dark:text-white outline-none focus:ring-1 focus:ring-emerald-500"
+                                            className="w-full min-h-[44px] py-2 pl-2.5 pr-14 rounded-xl border border-emerald-300 dark:border-emerald-700 bg-white dark:bg-slate-900 font-bold text-xs text-slate-800 dark:text-white outline-none focus:ring-1 focus:ring-emerald-500"
                                         />
                                         <button
                                             type="button"
@@ -239,7 +251,7 @@ const PaymentLeftColumn = ({
                                                     : 0;
                                                 handleVueltoDistChange('usd', String(restUsd ?? ''));
                                             }}
-                                            className="absolute right-1 top-1/2 -translate-y-1/2 text-[9px] font-black bg-emerald-100 dark:bg-emerald-900/40 text-emerald-700 dark:text-emerald-300 px-1.5 py-0.5 rounded hover:bg-emerald-200 active:scale-95 transition-all"
+                                            className="absolute right-1 top-1/2 -translate-y-1/2 min-h-[36px] text-[10px] font-black bg-emerald-100 dark:bg-emerald-900/40 text-emerald-700 dark:text-emerald-300 px-2.5 py-1 rounded-lg hover:bg-emerald-200 active:scale-95 transition-all"
                                         >
                                             Todo
                                         </button>
@@ -259,7 +271,7 @@ const PaymentLeftColumn = ({
                                                 }
                                             }}
                                             placeholder="0"
-                                            className="w-full py-1.5 pl-2 pr-12 rounded-lg border border-emerald-300 dark:border-emerald-700 bg-white dark:bg-slate-900 font-bold text-xs text-slate-800 dark:text-white outline-none focus:ring-1 focus:ring-emerald-500"
+                                            className="w-full min-h-[44px] py-2 pl-2.5 pr-14 rounded-xl border border-emerald-300 dark:border-emerald-700 bg-white dark:bg-slate-900 font-bold text-xs text-slate-800 dark:text-white outline-none focus:ring-1 focus:ring-emerald-500"
                                         />
                                         <button
                                             type="button"
@@ -267,7 +279,7 @@ const PaymentLeftColumn = ({
                                                 const restBs = round2(Math.max(0, subR(changeTotalBs, mulR(parseFloat(distVueltoUSD || 0), tasaSegura))));
                                                 handleVueltoDistChange('bs', String(restBs ?? ''));
                                             }}
-                                            className="absolute right-1 top-1/2 -translate-y-1/2 text-[9px] font-black bg-emerald-100 dark:bg-emerald-900/40 text-emerald-700 dark:text-emerald-300 px-1.5 py-0.5 rounded hover:bg-emerald-200 active:scale-95 transition-all"
+                                            className="absolute right-1 top-1/2 -translate-y-1/2 min-h-[36px] text-[10px] font-black bg-emerald-100 dark:bg-emerald-900/40 text-emerald-700 dark:text-emerald-300 px-2.5 py-1 rounded-lg hover:bg-emerald-200 active:scale-95 transition-all"
                                         >
                                             Todo
                                         </button>

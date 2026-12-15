@@ -2,44 +2,43 @@
 // Todos los sonidos se desactivan si dj_sound_enabled en localStorage es 'false'
 
 let sharedAudioContext = null;
+let hasUserGesture = false;
 
 const isSoundEnabled = () => {
     return localStorage.getItem('dj_sound_enabled') !== 'false';
 };
 
 const getAudioContext = () => {
-    if (typeof window === 'undefined') return null;
+    if (typeof window === 'undefined' || !hasUserGesture) return null;
     const AudioContextClass = window.AudioContext || window.webkitAudioContext;
     if (!AudioContextClass) return null;
-    
+
     if (!sharedAudioContext) {
         sharedAudioContext = new AudioContextClass();
     }
-    
-    // Si está suspendido, intentar reanudarlo
+
     if (sharedAudioContext.state === 'suspended') {
         sharedAudioContext.resume().catch(() => {});
     }
-    
+
     return sharedAudioContext;
 };
 
-// Desbloquear AudioContext al primer toque de pantalla por política de autoplay
+// Desbloquear AudioContext únicamente en gestos válidos de activación (click / touchend / keydown)
 if (typeof window !== 'undefined') {
     const unlockAudio = () => {
+        if (hasUserGesture) return;
+        hasUserGesture = true;
+        window.removeEventListener('click', unlockAudio);
+        window.removeEventListener('touchend', unlockAudio);
+        window.removeEventListener('keydown', unlockAudio);
         const ctx = getAudioContext();
-        if (ctx) {
-            ctx.resume().then(() => {
-                // Remover listeners tras desbloqueo
-                window.removeEventListener('click', unlockAudio);
-                window.removeEventListener('pointerdown', unlockAudio);
-                window.removeEventListener('keydown', unlockAudio);
-                console.log('[SoundService] AudioContext desbloqueado con éxito.');
-            }).catch(() => {});
+        if (ctx && ctx.state === 'suspended') {
+            ctx.resume().catch(() => {});
         }
     };
     window.addEventListener('click', unlockAudio, { passive: true });
-    window.addEventListener('pointerdown', unlockAudio, { passive: true });
+    window.addEventListener('touchend', unlockAudio, { passive: true });
     window.addEventListener('keydown', unlockAudio, { passive: true });
 }
 

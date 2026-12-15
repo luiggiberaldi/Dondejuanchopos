@@ -189,8 +189,9 @@ export async function processSaleTransaction({
         deviceId,
         createdAt: saleTimestamp,
         updatedAt: saleTimestamp,
-        items: cart.map(i => {
+        items: cart.map((i, idx) => {
             const { unitPriceBs: _unitBs } = calculatePricing(i, effectiveRate, bcvRate);
+            const _lineDisc = totals.itemDiscountBreakdown?.[idx];
             return {
                 id: i.id,
                 _originalId: i._originalId || i.id,
@@ -218,13 +219,24 @@ export async function processSaleTransaction({
                 isDeferredConsumption: i.isDeferredConsumption || false,
                 deferredCustomerRef: i.deferredCustomerRef || null,
                 // Bs exacto al momento de la venta (para recibos e historial)
-                subtotalBs: mulR(_unitBs, i.qty)
+                subtotalBs: mulR(_unitBs, i.qty),
+                ...(_lineDisc?.discountUsd > 0 || _lineDisc?.discountBs > 0 ? {
+                    discountType: i.discount?.type || null,
+                    discountValue: i.discount?.value || 0,
+                    discountAmountUsd: _lineDisc.discountUsd || 0,
+                    discountAmountBs: _lineDisc.discountBs || 0,
+                    discountReason: i.discount?.reason || null,
+                    discountReasonLabel: i.discount?.reasonLabel || null,
+                    discountAuthMode: i.discount?.authMode || null,
+                    discountApprovedBy: i.discount?.approvedBy || null,
+                } : {}),
             };
         }),
         cartSubtotalUsd: cartSubtotalUsd,
         discountType:        discountData?.type        || null,
         discountValue:       discountData?.value       || 0,
-        discountAmountUsd:   discountData?.amountUsd   || 0,
+        discountAmountUsd:   totals.discountAmountUsd  || discountData?.amountUsd || 0,
+        discountAmountBs:    totals.discountAmountBs   || discountData?.amountBs  || 0,
         discountReason:      discountData?.reason      || null,
         discountReasonLabel: discountData?.reasonLabel || null,
         discountNote:        discountData?.note        || '',
@@ -529,7 +541,9 @@ export async function processSaleTransaction({
                 saleSnapshot: finalPersistedSale,
                 status: 'COMMITTED_INTENT'
             };
-            preparedJournal = [journalEntry, ...journal.filter(j => j.saleId !== finalPersistedSale.id)].slice(0, 500);
+            // PERF: conservar los últimos 40 cobros en el WAL Journal (en vez de 500
+            // snapshots completos) reduce en ~92% el peso clonado y escrito en cada cobro.
+            preparedJournal = [journalEntry, ...journal.filter(j => j.saleId !== finalPersistedSale.id)].slice(0, 40);
         } catch (walErr) {
             console.warn('[checkoutProcessor] Error al preparar Sales WAL Journal:', walErr);
         }

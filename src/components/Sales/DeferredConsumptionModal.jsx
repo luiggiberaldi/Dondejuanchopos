@@ -2,11 +2,12 @@
 // Modal de gestión de Fichas Activas de Consumo Diferido en Sitio (Caja de Cervezas / Combos)
 
 import React, { useState, useEffect, useCallback, useRef } from 'react';
-import { Beer, CheckCircle2, Clock, Plus, Minus, X, AlertTriangle, ChevronRight, History, PackageCheck, Loader2, Undo2, RotateCcw } from 'lucide-react';
+import { Beer, CheckCircle2, Clock, Plus, Minus, X, AlertTriangle, ChevronRight, History, PackageCheck, Loader2, Undo2, RotateCcw, Lock } from 'lucide-react';
 import { Modal } from '../Modal';
 import { getActiveSessions, registerPartialDispatch, revertDispatchRound } from '../../services/consumptionSessionService';
 import { showToast } from '../Toast';
 import { useAuthStore } from '../../hooks/store/useAuthStore';
+import { verifyPin } from '../../utils/crypto';
 
 export default function DeferredConsumptionModal({
     isOpen,
@@ -21,7 +22,12 @@ export default function DeferredConsumptionModal({
     const [activeTab, setActiveTab] = useState('active'); // 'active' | 'history'
     const [allSessionsHistory, setAllSessionsHistory] = useState([]);
     const [confirmRevertData, setConfirmRevertData] = useState(null); // { sessionId, dispatch }
+    const [revertAdminPin, setRevertAdminPin] = useState('');
+    const [revertPinError, setRevertPinError] = useState('');
     const dispatchRequestIdRef = useRef(null);
+    const requireLogin = useAuthStore(s => s.requireLogin);
+    const activeUserRole = useAuthStore(s => s.usuarioActivo?.rol);
+    const requiresAdminPinForRevert = requireLogin && String(activeUserRole || '').toUpperCase() !== 'ADMIN';
 
     const loadSessions = useCallback(async () => {
         const active = await getActiveSessions();
@@ -177,6 +183,29 @@ export default function DeferredConsumptionModal({
 
     const handleExecuteRevert = async () => {
         if (!confirmRevertData || isSubmitting) return;
+        if (requiresAdminPinForRevert) {
+            const cleanPin = String(revertAdminPin || '').trim();
+            if (!cleanPin) {
+                setRevertPinError('Ingresa el PIN de Administrador para devolver mercancía.');
+                return;
+            }
+            const usuarios = useAuthStore.getState()?.usuarios || [];
+            const admins = usuarios.filter(u => String(u?.rol || '').toUpperCase() === 'ADMIN' && u?.activo !== false);
+            let matched = false;
+            for (const admin of admins) {
+                if (!admin?.pin) continue;
+                try {
+                    const check = await verifyPin(cleanPin, admin.pin);
+                    if (check?.valid) { matched = true; break; }
+                } catch { /* seguir buscando */ }
+            }
+            if (!matched) {
+                setRevertPinError('PIN de Administrador incorrecto.');
+                return;
+            }
+            setRevertPinError('');
+        }
+
         setIsSubmitting(true);
         triggerHaptic?.();
         try {
@@ -193,6 +222,8 @@ export default function DeferredConsumptionModal({
 
             showToast(`¡Entrega revertida con éxito! ${res.revertedQty || ''} unidad(es) devueltas al inventario.`, 'success');
             setConfirmRevertData(null);
+            setRevertAdminPin('');
+            setRevertPinError('');
             setSelectedSession(null);
             await loadSessions();
         } catch (err) {
@@ -360,9 +391,9 @@ export default function DeferredConsumptionModal({
                                                         type="button"
                                                         onClick={() => handleUpdateDispatchQty(prod.id, -1, selectedSession)}
                                                         disabled={qtySelected === 0}
-                                                        className="w-8 h-8 rounded-lg flex items-center justify-center text-slate-500 hover:bg-slate-200 dark:hover:bg-slate-700 disabled:opacity-30 transition-colors"
+                                                        className="w-11 h-11 rounded-lg flex items-center justify-center text-slate-500 hover:bg-slate-200 dark:hover:bg-slate-700 disabled:opacity-30 transition-colors"
                                                     >
-                                                        <Minus size={14} strokeWidth={3} />
+                                                        <Minus size={16} strokeWidth={3} />
                                                     </button>
                                                     <input
                                                         type="number"
@@ -377,15 +408,15 @@ export default function DeferredConsumptionModal({
                                                             if (diff !== 0) handleUpdateDispatchQty(prod.id, diff, selectedSession);
                                                         }}
                                                         onFocus={(e) => e.target.select()}
-                                                        className="w-11 text-center text-xs font-black text-amber-600 dark:text-amber-400 bg-white dark:bg-slate-900 outline-none rounded-lg py-1 px-0.5 [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+                                                        className="w-12 h-11 text-center text-sm font-black text-amber-600 dark:text-amber-400 bg-white dark:bg-slate-900 outline-none rounded-lg py-1 px-0.5 [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
                                                     />
                                                     <button
                                                         type="button"
                                                         onClick={() => handleUpdateDispatchQty(prod.id, 1, selectedSession)}
                                                         disabled={!canAdd}
-                                                        className="w-8 h-8 rounded-lg flex items-center justify-center text-white bg-amber-500 hover:bg-amber-600 disabled:opacity-30 disabled:bg-slate-300 dark:disabled:bg-slate-700 transition-colors"
+                                                        className="w-11 h-11 rounded-lg flex items-center justify-center text-white bg-amber-500 hover:bg-amber-600 disabled:opacity-30 disabled:bg-slate-300 dark:disabled:bg-slate-700 transition-colors"
                                                     >
-                                                        <Plus size={14} strokeWidth={3} />
+                                                        <Plus size={16} strokeWidth={3} />
                                                     </button>
                                                 </div>
                                             </div>
@@ -395,8 +426,8 @@ export default function DeferredConsumptionModal({
                             </div>
                         </div>
 
-                        {/* Acciones de Despacho */}
-                        <div className="pt-2 border-t border-slate-100 dark:border-slate-800 flex gap-3">
+                        {/* Acciones de Despacho — pie fijo en 768px */}
+                        <div className="sticky bottom-0 z-10 bg-white dark:bg-slate-900 -mx-4 sm:-mx-6 px-4 sm:px-6 py-3 -mb-8 border-t border-slate-100 dark:border-slate-800 flex gap-3 shadow-[0_-4px_12px_rgba(0,0,0,0.04)]">
                             <button
                                 type="button"
                                 onClick={() => { setSelectedSession(null); setDispatchSelections({}); }}
@@ -593,12 +624,31 @@ export default function DeferredConsumptionModal({
                                 Despachado por: {confirmRevertData.dispatch?.cashier || 'Cajero'}
                             </div>
                         </div>
+                        {requiresAdminPinForRevert && (
+                            <div className="space-y-1.5">
+                                <label className="text-[11px] font-black text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
+                                    <Lock size={13} className="text-rose-500" />
+                                    PIN de Administrador requerido
+                                </label>
+                                <input
+                                    type="password"
+                                    inputMode="numeric"
+                                    value={revertAdminPin}
+                                    onChange={e => { setRevertAdminPin(e.target.value); setRevertPinError(''); }}
+                                    placeholder="Ingresa el PIN de Admin"
+                                    className="w-full min-h-[44px] px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm font-bold text-slate-800 dark:text-white outline-none focus:ring-2 focus:ring-rose-500/30"
+                                />
+                                {revertPinError && (
+                                    <p className="text-[11px] font-bold text-rose-600 dark:text-rose-400">{revertPinError}</p>
+                                )}
+                            </div>
+                        )}
                         <div className="flex gap-2 pt-1">
                             <button
                                 type="button"
-                                onClick={() => setConfirmRevertData(null)}
+                                onClick={() => { setConfirmRevertData(null); setRevertAdminPin(''); setRevertPinError(''); }}
                                 disabled={isSubmitting}
-                                className="flex-1 py-2.5 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 text-slate-700 dark:text-slate-300 font-bold rounded-xl text-xs uppercase"
+                                className="flex-1 min-h-[44px] py-2.5 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 text-slate-700 dark:text-slate-300 font-bold rounded-xl text-xs uppercase"
                             >
                                 Cancelar
                             </button>
@@ -606,7 +656,7 @@ export default function DeferredConsumptionModal({
                                 type="button"
                                 onClick={handleExecuteRevert}
                                 disabled={isSubmitting}
-                                className="flex-1 py-2.5 bg-rose-500 hover:bg-rose-600 text-white font-black rounded-xl text-xs uppercase shadow-sm flex items-center justify-center gap-1.5"
+                                className="flex-1 min-h-[44px] py-2.5 bg-rose-500 hover:bg-rose-600 text-white font-black rounded-xl text-xs uppercase shadow-sm flex items-center justify-center gap-1.5"
                             >
                                 {isSubmitting ? <Loader2 size={14} className="animate-spin" /> : 'Confirmar Reversión'}
                             </button>

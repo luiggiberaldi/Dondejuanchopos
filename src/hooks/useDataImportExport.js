@@ -124,13 +124,16 @@ export function useDataImportExport({
                     }
                 }
 
+                // Guardar primero TODO en almacenamiento local (offline-first, <1s)
+                // para que un fallo o lentitud de red nunca deje la restauración a medias.
+                const cloudSyncTasks = [];
                 for (const [key, value] of Object.entries(idbEntries)) {
                     if (value == null) continue;
                     const parsed = typeof value === 'string' && (value.startsWith('[') || value.startsWith('{'))
                         ? JSON.parse(value)
                         : value;
                     await localStore.setItem(key, parsed);
-                    try { await pushCloudSync(key, parsed, true); } catch (_) {}
+                    cloudSyncTasks.push([key, parsed]);
                 }
 
                 for (const [key, value] of Object.entries(lsEntries)) {
@@ -139,11 +142,22 @@ export function useDataImportExport({
                     localStorage.setItem(key, stringVal);
                     let parsed = value;
                     try { parsed = JSON.parse(stringVal); } catch {}
-                    try { await pushCloudSync(key, parsed, true); } catch (_) {}
+                    cloudSyncTasks.push([key, parsed]);
                 }
 
+                // Sincronizar a la nube en paralelo con techo de 15 s (en vez de ~35 awaits
+                // secuenciales sin timeout que congelaban la pantalla durante minutos).
+                setStatusMessage('Backup restaurado localmente. Sincronizando con la nube...');
+                const syncAllPromise = Promise.allSettled(
+                    cloudSyncTasks.map(([key, parsed]) => pushCloudSync(key, parsed, true).catch(() => {}))
+                );
+                await Promise.race([
+                    syncAllPromise,
+                    new Promise((resolve) => setTimeout(resolve, 15000)),
+                ]);
+
                 setImportStatus('success');
-                setStatusMessage('Restauración completa. Sincronizando con la nube...');
+                setStatusMessage('Restauración completa. Recargando...');
                 localStorage.setItem('dj_backup_imported_flag', 'true');
                 localStorage.setItem('dj_cloud_sync_ts', new Date().toISOString());
                 auditLog('SISTEMA', 'BACKUP_IMPORTADO', `Backup restaurado (${json.source || 'archivo'}) — ${Object.keys(json.data.idb || {}).join(', ')}`);

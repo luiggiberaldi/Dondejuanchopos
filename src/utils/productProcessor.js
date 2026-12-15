@@ -304,7 +304,10 @@ export function calculatePricing(product, effectiveRate, bcvRate, format = null,
                 ? formatBsPrice
                 : (!hasExplicitFormatMode && targetFormat !== 'unit' ? (p.priceBsManual || 0) : 0);
             unitPriceBs = bsManual;
-            unitPriceUsd = effectiveRate > 0 ? divR(bsManual, effectiveRate) : baseUsd;
+            // En bs_fijo se respeta el precio USD configurado por el dueño (ej. pago
+            // en divisas más económico) junto con el monto fijo en Bolívares; solo si
+            // no hay precio USD configurado se deriva dividiendo bsManual / tasa.
+            unitPriceUsd = baseUsd > 0 ? baseUsd : (effectiveRate > 0 ? divR(bsManual, effectiveRate) : 0);
             if (!(bsManual > 0)) pricingError = 'PRECIO_BS_FORMATO_AUSENTE';
             break;
         }

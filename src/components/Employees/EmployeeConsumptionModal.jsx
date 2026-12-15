@@ -494,15 +494,15 @@ export default function EmployeeConsumptionModal({
                                                 <p className="text-[11px] text-slate-400">{formatUsd(product.priceUsd)} · Stock {stock}</p>
                                             </div>
                                             <div className="flex items-center gap-1 rounded-xl bg-slate-100 dark:bg-slate-800 p-1">
-                                                <button type="button" aria-label={`Quitar ${product.name}`} onClick={() => updateQuantity(product, -1)} disabled={quantity <= 0} className="w-7 h-7 rounded-lg flex items-center justify-center text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 transition-colors disabled:opacity-30 cursor-pointer"><Minus size={14} /></button>
+                                                <button type="button" aria-label={`Quitar ${product.name}`} onClick={() => updateQuantity(product, -1)} disabled={quantity <= 0} className="w-10 h-10 rounded-lg flex items-center justify-center text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 transition-colors disabled:opacity-30 cursor-pointer"><Minus size={16} /></button>
                                                 <input
                                                     value={quantity || ''}
                                                     placeholder="0"
                                                     onChange={event => handleQuantityInput(product, event.target.value)}
-                                                    className="w-9 bg-transparent text-center text-xs font-black outline-none"
+                                                    className="w-10 h-10 bg-transparent text-center text-xs font-black outline-none"
                                                     inputMode="decimal"
                                                 />
-                                                <button type="button" aria-label={`Agregar ${product.name}`} onClick={() => updateQuantity(product, 1)} disabled={quantity >= stock} className="w-7 h-7 rounded-lg flex items-center justify-center text-brand hover:text-brand-dark transition-colors disabled:opacity-30 cursor-pointer"><Plus size={14} /></button>
+                                                <button type="button" aria-label={`Agregar ${product.name}`} onClick={() => updateQuantity(product, 1)} disabled={quantity >= stock} className="w-10 h-10 rounded-lg flex items-center justify-center text-brand hover:text-brand-dark transition-colors disabled:opacity-30 cursor-pointer"><Plus size={16} /></button>
                                             </div>
                                         </div>
                                     );
@@ -512,8 +512,8 @@ export default function EmployeeConsumptionModal({
                         </section>
                     </div>
 
-                    {/* Resumen Compacto y Barra de Acciones Optimizada */}
-                    <div className="rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700/80 p-3 sm:p-3.5 space-y-2.5">
+                    {/* Resumen Compacto y Barra de Acciones Optimizada — pie fijo en 768px */}
+                    <div className="sticky bottom-0 z-10 -mx-4 sm:-mx-6 px-4 sm:px-6 pt-3 pb-3 -mb-8 bg-slate-50 dark:bg-slate-900 border-t border-slate-200 dark:border-slate-700/80 space-y-2.5 shadow-[0_-4px_12px_rgba(0,0,0,0.06)]">
                         {/* Fila 1: Resumen de Artículos y Total */}
                         <div className="flex items-center justify-between gap-3">
                             <div className="flex items-center gap-2.5 min-w-0 flex-1">

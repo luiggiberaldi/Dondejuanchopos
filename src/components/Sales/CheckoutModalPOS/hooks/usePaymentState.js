@@ -1,4 +1,5 @@
 import { useState, useRef, useEffect, useCallback, useMemo } from 'react';
+import { round2 } from '../../../../utils/dinero';
 
 /**
  * usePaymentState — Portado de Listo POS ModalPago
@@ -38,7 +39,7 @@ export const usePaymentState = (initialClient, metodosActivos, isTouch) => {
     }, [activeInputId, isTouch, stableMetodosActivos]);
 
     const val = useCallback(
-        (id) => (pagos[id] === '' || !pagos[id] ? 0 : Math.round((parseFloat(pagos[id]) + Number.EPSILON) * 100) / 100),
+        (id) => (pagos[id] === '' || !pagos[id] ? 0 : round2(parseFloat(pagos[id]) || 0)),
         [pagos]
     );
 

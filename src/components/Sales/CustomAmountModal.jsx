@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { X, Check } from 'lucide-react';
 import { formatBs } from '../../utils/calculatorUtils';
+import { divR, mulR, round2 } from '../../utils/dinero';
 
 export default function CustomAmountModal({
     onClose,
@@ -10,6 +11,8 @@ export default function CustomAmountModal({
 }) {
     const [amount, setAmount] = useState('');
     const [currency, setCurrency] = useState('BS');
+    const [isSubmitting, setIsSubmitting] = useState(false);
+    const submittingRef = useRef(false);
     const inputRef = useRef(null);
 
     const copEnabled = localStorage.getItem('cop_enabled') === 'true';
@@ -29,8 +32,11 @@ export default function CustomAmountModal({
     };
 
     const handleConfirm = () => {
+        if (submittingRef.current) return;
         const value = parseFloat(amount);
         if (value > 0) {
+            submittingRef.current = true;
+            setIsSubmitting(true);
             triggerHaptic && triggerHaptic();
             onConfirm(value, currency);
         }
@@ -45,13 +51,13 @@ export default function CustomAmountModal({
 
     const parsedValue = parseFloat(amount) || 0;
     
-    let equivUsd = 0;
-    if (currency === 'USD') equivUsd = parsedValue;
-    else if (currency === 'COP') equivUsd = parsedValue / tasaCop;
-    else equivUsd = parsedValue / effectiveRate;
+    let equivUsdNum = 0;
+    if (currency === 'USD') equivUsdNum = round2(parsedValue);
+    else if (currency === 'COP') equivUsdNum = divR(parsedValue, tasaCop);
+    else equivUsdNum = divR(parsedValue, effectiveRate);
 
-    equivUsd = equivUsd.toFixed(2);
-    const isValid = parsedValue > 0;
+    const equivUsd = equivUsdNum.toFixed(2);
+    const isValid = parsedValue > 0 && !isSubmitting;
 
     return (
         <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/40 backdrop-blur-sm p-4 animate-in fade-in duration-200">
@@ -134,7 +140,7 @@ export default function CustomAmountModal({
                         {parsedValue > 0 && currency === 'USD' && (
                             <div className="mt-3 text-center animate-in fade-in slide-in-from-top-1">
                                 <span className="text-sm font-bold text-brand-dark dark:text-brand bg-brand-light dark:bg-surface-800/30 px-3 py-1.5 rounded-xl border border-surface-200 dark:border-surface-700">
-                                    ≈ {formatBs(parsedValue * effectiveRate)} Bs
+                                    ≈ {formatBs(mulR(parsedValue, effectiveRate))} Bs
                                 </span>
                             </div>
                         )}
@@ -153,7 +159,7 @@ export default function CustomAmountModal({
                         }`}
                     >
                         <Check size={20} />
-                        Agregar a la Venta
+                        {isSubmitting ? 'Agregando...' : 'Agregar a la Venta'}
                     </button>
                 </div>
             </div>

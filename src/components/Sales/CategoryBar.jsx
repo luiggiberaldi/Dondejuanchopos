@@ -1,8 +1,8 @@
 import { memo, useState, useEffect, useRef, useMemo } from 'react';
-import { Package, Calculator, ChevronDown, Clock, HelpCircle, Trash2, Gift, Sparkles, SlidersHorizontal } from 'lucide-react';
+import { Package, Calculator, ChevronDown, Gift, Sparkles, SlidersHorizontal, Eye, EyeOff } from 'lucide-react';
 import { BODEGA_CATEGORIES, getCategoryIcon, CATEGORY_COLORS } from '../../config/categories';
-import { formatCop, formatBs, getCop, getUsd } from '../../utils/calculatorUtils';
-import { calculatePricing } from '../../utils/productProcessor';
+import { formatBs, getUsd } from '../../utils/calculatorUtils';
+import { calculatePricing, resolveBsRoundingStep } from '../../utils/productProcessor';
 import ProductImage from '../common/ProductImage';
 
 const PAGE_SIZE = 30;
@@ -20,9 +20,11 @@ function CategoryBar({
     copPrimary,
     tasaCop,
     effectiveRate,
+    bsRoundingStep,
+    hideOutOfStock = false,
+    onToggleHideOutOfStock,
+    outOfStockCount = 0,
     categories = [],
-    onClearCart,
-    onOpenHelp,
 }) {
     const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
     const categoryScrollRef = useRef(null);
@@ -51,7 +53,17 @@ function CategoryBar({
         [filteredByCategory, visibleCount],
     );
     const hasMore = filteredByCategory.length > visibleCount;
-    const allowNegativeStock = localStorage.getItem('allow_negative_stock') === 'true';
+    const allowNegativeStock = useMemo(() => {
+        try {
+            return localStorage.getItem('allow_negative_stock') === 'true';
+        } catch {
+            return false;
+        }
+    }, []);
+    const activeBsRoundingStep = useMemo(
+        () => resolveBsRoundingStep(bsRoundingStep),
+        [bsRoundingStep],
+    );
 
     // Pre-cálculo O(N) único de conteos y categorías activas (en vez de 2 bucles O(C×N) por render)
     const { activeCategories, categoryCounts } = useMemo(() => {
@@ -69,86 +81,91 @@ function CategoryBar({
     return (
         <div className={`relative ${searchTerm.length === 0 ? 'lg:flex-1 lg:overflow-hidden lg:flex lg:flex-col lg:min-h-0' : ''}`}>
             
-            {/* Category Chips Container with Mask */}
-            <div className="relative horizontal-scroll-mask mb-1.5 shrink-0">
-                <div
-                    ref={categoryScrollRef}
-                    className="shrink-0 flex gap-1 overflow-x-auto pb-1.5 pt-1 pl-0.5 pr-12 scrollbar-hide"
-                >
-                    {/* Monto Libre Button */}
-                    <button
-                        onClick={() => { triggerHaptic && triggerHaptic(); onOpenCustomAmount && onOpenCustomAmount(); }}
-                        className="shrink-0 flex items-center gap-1 px-2.5 py-1 rounded-md text-[10px] font-black transition-all active:scale-95 bg-brand-light dark:bg-surface-800/30 text-brand-dark dark:text-brand border border-surface-300 dark:border-surface-700 hover:bg-brand-light shadow-sm"
+            {/* Category Chips Container with Mask + Filtro Existencia */}
+            <div className="flex items-center gap-2 mb-2 shrink-0">
+                <div className="relative horizontal-scroll-mask flex-1 min-w-0">
+                    <div
+                        ref={categoryScrollRef}
+                        className="shrink-0 flex items-center gap-1.5 overflow-x-auto py-1 pl-0.5 pr-10 scrollbar-hide"
                     >
-                        <Calculator size={11} />
-                        Monto Libre
-                    </button>
+                        {/* Monto Libre Button */}
+                        <button
+                            type="button"
+                            onClick={() => { triggerHaptic && triggerHaptic(); onOpenCustomAmount && onOpenCustomAmount(); }}
+                            className="shrink-0 min-h-[44px] flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-black transition-all active:scale-95 bg-brand-light dark:bg-surface-800/30 text-brand-dark dark:text-brand border border-surface-300 dark:border-surface-700 hover:bg-brand-light shadow-sm"
+                        >
+                            <Calculator size={14} />
+                            Monto Libre
+                        </button>
 
-                    {/* Divider */}
-                    <div className="w-px h-5 bg-slate-200 dark:bg-slate-700 my-auto mx-0.5 rounded-full shrink-0" />
+                        {/* Divider */}
+                        <div className="w-px h-6 bg-slate-200 dark:bg-slate-700 my-auto mx-0.5 rounded-full shrink-0" />
 
-                    {/* Show categories with products */}
-                    {activeCategories.map(cat => {
-                        const isActive = selectedCategory === cat.id;
-                        const count = categoryCounts.get(cat.id) || 0;
-                        const catColorClass = CATEGORY_COLORS[cat.color] || 'bg-emerald-500 text-white';
+                        {/* Show categories with products */}
+                        {activeCategories.map(cat => {
+                            const isActive = selectedCategory === cat.id;
+                            const count = categoryCounts.get(cat.id) || 0;
+                            const catColorClass = CATEGORY_COLORS[cat.color] || 'bg-emerald-500 text-white';
 
-                        return (
-                            <button
-                                key={cat.id}
-                                onClick={() => { triggerHaptic && triggerHaptic(); setSelectedCategory(isActive && cat.id !== 'todos' ? 'todos' : cat.id); }}
-                                className={`shrink-0 flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[10px] font-bold transition-all active:scale-95 border ${
-                                    isActive
-                                        ? `${catColorClass} shadow-sm border-transparent`
-                                        : 'bg-white dark:bg-slate-900 text-slate-500 dark:text-slate-400 border-slate-200 dark:border-slate-800 hover:border-brand'
-                                }`}
-                            >
-                                {(() => {
-                                    const CatIcon = getCategoryIcon(cat.id, cat.label);
-                                    return CatIcon ? <CatIcon size={10} /> : null;
-                                })()}
-                                <span>{cat.label}</span>
-                                <span className={`text-[8.5px] ${isActive ? 'opacity-90' : 'text-slate-400 dark:text-slate-500'}`}>
-                                    · {count}
-                                </span>
-                            </button>
-                        );
-                    })}
-                    {/* Spacer to prevent clipping on scroll */}
-                    <div className="shrink-0 w-10 h-px" />
-                </div>
-            </div>
-
-            {/* ── BARRA DE ACCIONES RÁPIDAS (Listo POS 2026 Style) ── */}
-            <div className="shrink-0 flex items-center justify-between gap-2 mb-2 relative">
-                {/* Izquierda: acciones de venta */}
-                <div className="flex items-center gap-2">
-                    <button
-                        onClick={() => { triggerHaptic && triggerHaptic(); onOpenHelp && onOpenHelp(); }}
-                        className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-blue-200 dark:border-blue-800/50 bg-blue-50 dark:bg-blue-900/20 text-blue-600 dark:text-blue-400 text-[10px] font-black uppercase tracking-wide hover:bg-blue-100 transition-all active:scale-95"
-                    >
-                        <HelpCircle size={11} /> AYUDA (?)
-                    </button>
+                            return (
+                                <button
+                                    type="button"
+                                    key={cat.id}
+                                    onClick={() => { triggerHaptic && triggerHaptic(); setSelectedCategory(isActive && cat.id !== 'todos' ? 'todos' : cat.id); }}
+                                    className={`shrink-0 min-h-[44px] flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold transition-all active:scale-95 border ${
+                                        isActive
+                                            ? `${catColorClass} shadow-sm border-transparent`
+                                            : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-800 hover:border-brand'
+                                    }`}
+                                >
+                                    {(() => {
+                                        const CatIcon = getCategoryIcon(cat.id, cat.label);
+                                        return CatIcon ? <CatIcon size={13} /> : null;
+                                    })()}
+                                    <span>{cat.label}</span>
+                                    <span className={`text-[10px] ${isActive ? 'opacity-90' : 'text-slate-400 dark:text-slate-500'}`}>
+                                        · {count}
+                                    </span>
+                                </button>
+                            );
+                        })}
+                        {/* Spacer to prevent clipping on scroll */}
+                        <div className="shrink-0 w-8 h-px" />
+                    </div>
                 </div>
 
-                {/* Derecha: Vaciar cesta */}
-                <button
-                    onClick={onClearCart}
-                    className="flex items-center gap-1 text-[10px] font-bold text-slate-400 hover:text-red-500 transition-colors"
-                >
-                    <Trash2 size={12} /> VACIAR CESTA <span className="bg-slate-100 dark:bg-slate-800 text-slate-400 px-1 rounded text-[8px] font-black">F4</span>
-                </button>
+                {/* Toggle Solo con existencia (44px táctil) */}
+                {onToggleHideOutOfStock && outOfStockCount > 0 && (
+                    <button
+                        type="button"
+                        onClick={() => { triggerHaptic && triggerHaptic(); onToggleHideOutOfStock(); }}
+                        title={hideOutOfStock ? `Mostrar ${outOfStockCount} productos agotados` : 'Ocultar productos agotados'}
+                        className={`shrink-0 min-h-[44px] flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold border transition-all active:scale-95 ${
+                            hideOutOfStock
+                                ? 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800'
+                                : 'bg-white dark:bg-slate-900 text-slate-500 dark:text-slate-400 border-slate-200 dark:border-slate-800 hover:border-slate-300'
+                        }`}
+                    >
+                        {hideOutOfStock ? <EyeOff size={14} /> : <Eye size={14} />}
+                        <span className="hidden sm:inline">{hideOutOfStock ? 'Solo disp.' : 'Ver agotados'}</span>
+                        <span className="text-[10px] opacity-80">({outOfStockCount})</span>
+                    </button>
+                )}
             </div>
 
-            {/* Product Grid */}
-            {searchTerm.length === 0 && (
-                <div className="flex-1 overflow-y-auto min-h-0 pb-2">
-                    <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-5 gap-2">
+            {/* Product Grid — oculta con CSS al buscar para no desmontar y reconstruir las 30 tarjetas */}
+            <div className={searchTerm.length > 0 ? 'hidden' : 'flex-1 overflow-y-auto min-h-0 pb-2'}>
+                    <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 2xl:grid-cols-5 gap-2.5">
                         {visibleProducts.map(p => {
                             const isOut = (p.stock ?? 0) <= 0;
                             const isDisallowed = isOut && !allowNegativeStock;
                             const CatIcon = getCategoryIcon(p.category) || Package;
                             const isModularCombo = p.isCombo && (p.isModular || (p.modularGroups && p.modularGroups.length > 0));
+                            const unitPricing = calculatePricing(p, effectiveRate, null, 'unit', activeBsRoundingStep);
+                            const isBsFijo = unitPricing.mode === 'bs_fijo';
+                            const displayUsd = isBsFijo ? unitPricing.unitPriceUsd : getUsd(p, tasaCop);
+                            const boxPricing = p.sellByBox ? calculatePricing(p, effectiveRate, null, 'box', activeBsRoundingStep) : null;
+                            const halfBoxPricing = p.sellByHalfBox ? calculatePricing(p, effectiveRate, null, 'halfBox', activeBsRoundingStep) : null;
 
                             const comboBorderClass = p.isCombo
                                 ? isModularCombo
@@ -161,24 +178,29 @@ function CategoryBar({
                             return (
                                 <button
                                     key={p.id}
+                                    type="button"
                                     onClick={() => addToCart(p)}
-                                    className={`relative border rounded-2xl p-2.5 flex flex-col text-left transition-all active:scale-95 cursor-pointer ${comboBorderClass} ${isDisallowed ? 'opacity-70' : ''}`}
+                                    className={`relative border rounded-2xl p-2.5 flex flex-col text-left transition-colors transition-transform active:scale-95 cursor-pointer ${comboBorderClass} ${isDisallowed ? 'opacity-70' : ''}`}
                                 >
-                                    {/* Badge identificador de combo — esquina superior izquierda */}
-                                    {p.isCombo && (
+                                    {/* Badge identificador de combo o Bs Fijo — esquina superior izquierda */}
+                                    {p.isCombo ? (
                                         isModularCombo ? (
-                                            <span className="absolute top-1.5 left-1.5 z-10 bg-gradient-to-r from-purple-600 to-indigo-600 text-white rounded-md px-1.5 py-0.5 text-[8px] font-black tracking-wider flex items-center gap-1 shadow-md shadow-purple-500/20">
-                                                <Sparkles size={9} /> MODULAR
+                                            <span className="absolute top-1.5 left-1.5 z-10 bg-gradient-to-r from-purple-600 to-indigo-600 text-white rounded-md px-1.5 py-0.5 text-[9px] font-black tracking-wider flex items-center gap-1 shadow-md shadow-purple-500/20">
+                                                <Sparkles size={10} /> MODULAR
                                             </span>
                                         ) : (
-                                            <span className="absolute top-1.5 left-1.5 z-10 bg-violet-100 dark:bg-violet-950/80 text-violet-700 dark:text-violet-300 border border-violet-200 dark:border-violet-800/60 rounded-md px-1.5 py-0.5 text-[8px] font-black tracking-wider flex items-center gap-1">
-                                                <Gift size={9} /> COMBO
+                                            <span className="absolute top-1.5 left-1.5 z-10 bg-violet-100 dark:bg-violet-950/80 text-violet-700 dark:text-violet-300 border border-violet-200 dark:border-violet-800/60 rounded-md px-1.5 py-0.5 text-[9px] font-black tracking-wider flex items-center gap-1">
+                                                <Gift size={10} /> COMBO
                                             </span>
                                         )
-                                    )}
+                                    ) : isBsFijo ? (
+                                        <span className="absolute top-1.5 left-1.5 z-10 bg-emerald-100 dark:bg-emerald-950/80 text-emerald-800 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 rounded-md px-1.5 py-0.5 text-[9px] font-black tracking-wide">
+                                            Bs Fijo
+                                        </span>
+                                    ) : null}
 
                                     {/* Badge de stock — esquina superior derecha */}
-                                    <span className={`absolute top-1.5 right-1.5 z-10 border rounded px-1 py-0.5 text-[8px] font-black leading-none shadow-sm
+                                    <span className={`absolute top-1.5 right-1.5 z-10 border rounded px-1.5 py-0.5 text-[9px] font-black leading-none shadow-sm
                                         ${isOut
                                             ? 'bg-red-50 text-red-700 border-red-100 dark:bg-red-950/20 dark:text-red-400 dark:border-red-900/50'
                                             : p.isCombo
@@ -186,7 +208,7 @@ function CategoryBar({
                                                 : 'bg-emerald-50 text-emerald-700 border-emerald-100 dark:bg-emerald-900/20 dark:text-emerald-400 dark:border-emerald-800'
                                         }`}
                                     >
-                                        {isOut ? 'AGOT.' : p.isCombo ? `${p.stock ?? 0} DISP.` : `${p.stock ?? 0} UNDS`}
+                                        {isOut ? 'Agotado' : `${p.stock ?? 0} disp.`}
                                     </span>
 
                                     {/* Imagen centrada */}
@@ -195,63 +217,65 @@ function CategoryBar({
                                             src={p.image}
                                             alt={p.name}
                                             className="w-full h-full object-contain"
-                                            fallback={<CatIcon size={22} className="text-slate-300" />}
+                                            fallback={<CatIcon size={24} className="text-slate-300" />}
                                         />
                                     </div>
 
                                     {/* Nombre: izquierda, 2 líneas */}
-                                    <p className="text-[11px] font-bold text-slate-700 dark:text-slate-200 leading-tight line-clamp-2 mb-1 min-h-[2.4em]">{p.name}</p>
+                                    <p className="text-xs font-bold text-slate-800 dark:text-slate-100 leading-tight line-clamp-2 mb-1 min-h-[2.4em]">{p.name}</p>
 
                                     {/* Pie identificador de contenido de Combo */}
                                     {p.isCombo && (
                                         <div className="mb-1">
                                             {isModularCombo ? (
-                                                <span className="text-[9px] font-black text-purple-600 dark:text-purple-400 flex items-center gap-1">
+                                                <span className="text-[10px] font-black text-purple-600 dark:text-purple-400 flex items-center gap-1">
                                                     <SlidersHorizontal size={11} className="text-purple-500 shrink-0" /> Armable libre
                                                 </span>
                                             ) : (
-                                                <span className="text-[9px] font-bold text-violet-600 dark:text-violet-400 flex items-center gap-1">
+                                                <span className="text-[10px] font-bold text-violet-600 dark:text-violet-400 flex items-center gap-1">
                                                     <Package size={11} className="text-violet-500 shrink-0" /> {p.comboItems?.length || 0} ítems fijos
                                                 </span>
                                             )}
                                         </div>
                                     )}
 
-                                    {/* Códigos / Barcodes (si no es combo) */}
-                                    {!p.isCombo && (p.barcode || (p.sellByBox && p.boxBarcode) || (p.sellByHalfBox && p.halfBoxBarcode)) && (
-                                        <div className="text-[9px] text-slate-450 dark:text-slate-500 font-bold mb-1.5 leading-tight truncate w-full select-all">
-                                            {p.barcode && <div className="truncate">U: {p.barcode}</div>}
-                                            {p.sellByBox && p.boxBarcode && <div className="truncate">Cj: {p.boxBarcode}</div>}
-                                            {p.sellByHalfBox && p.halfBoxBarcode && <div className="truncate">½ Cj: {p.halfBoxBarcode}</div>}
-                                        </div>
+                                    {/* Precio principal: sincronizado con el motor de precios */}
+                                    {isBsFijo ? (
+                                        <>
+                                            <p className="text-sm font-extrabold text-brand dark:text-brand leading-none mt-auto">
+                                                Bs {formatBs(unitPricing.unitPriceBs)}
+                                            </p>
+                                            <p className="text-[11px] font-bold text-slate-500 dark:text-slate-400 mt-0.5 leading-none">
+                                                Ref. ${displayUsd.toFixed(2)}
+                                            </p>
+                                        </>
+                                    ) : (
+                                        <>
+                                            <p className="text-sm font-extrabold text-slate-900 dark:text-white leading-none mt-auto">
+                                                ${displayUsd.toFixed(2)}
+                                            </p>
+                                            <p className="text-[11px] font-bold text-brand dark:text-brand mt-0.5 leading-none">
+                                                Bs {formatBs(unitPricing.unitPriceBs)}
+                                            </p>
+                                        </>
                                     )}
-
-                                    {/* Precio USD: grande */}
-                                    <p className="text-sm font-extrabold text-slate-900 dark:text-white leading-none mt-auto">
-                                        ${getUsd(p, tasaCop).toFixed(2)}
-                                    </p>
-
-                                    {/* Precio Bs: pequeño, color brand */}
-                                    <p className="text-[10px] font-bold text-brand dark:text-brand mt-0.5 leading-none">
-                                        Bs {formatBs(calculatePricing(p, effectiveRate, null, 'unit').unitPriceBs)}
-                                    </p>
 
                                     {/* Formatos Caja / ½ Caja */}
                                     {(p.sellByBox || p.sellByHalfBox) && (
                                         <div className="w-full mt-1.5 pt-1 border-t border-slate-100 dark:border-slate-800/60 space-y-0.5 text-left">
-                                            {p.sellByBox && (
-                                                <p className="text-[9.5px] font-black text-[#193275] dark:text-brand flex items-center justify-between leading-tight">
-                                                    <span className="flex items-center gap-1"><Package size={10} /> Caja:</span>
-                                                    <span>
-                                                        ${(p.boxPriceUsd ? Number(p.boxPriceUsd) : 0).toFixed(2)} | {formatBs(calculatePricing(p, effectiveRate, null, 'box').unitPriceBs)} Bs
+                                            {p.sellByBox && boxPricing && (
+                                                <p className="text-[10px] font-black text-[#193275] dark:text-brand flex items-center justify-between gap-1 leading-tight">
+                                                    <span className="flex items-center gap-1 shrink-0"><Package size={10} /> Caja</span>
+                                                    <span className="truncate">
+                                                        ${boxPricing.unitPriceUsd.toFixed(2)} · {formatBs(boxPricing.unitPriceBs)} Bs
                                                     </span>
                                                 </p>
                                             )}
-                                            {p.sellByHalfBox && (
-                                                <p className="text-[9.5px] font-black text-purple-600 dark:text-purple-400 flex items-center justify-between leading-tight">
-                                                    <span className="flex items-center gap-1"><Package size={10} /> ½ Caja:</span>
-                                                    <span>
-                                                        ${(p.halfBoxPriceUsd ? Number(p.halfBoxPriceUsd) : 0).toFixed(2)} | {formatBs(calculatePricing(p, effectiveRate, null, 'halfBox').unitPriceBs)} Bs
+                                            {p.sellByHalfBox && halfBoxPricing && (
+                                                <p className="text-[10px] font-black text-purple-600 dark:text-purple-400 flex items-center justify-between gap-1 leading-tight">
+                                                    <span className="flex items-center gap-1 shrink-0"><Package size={10} /> ½ Caja</span>
+                                                    <span className="truncate">
+                                                        ${halfBoxPricing.unitPriceUsd.toFixed(2)} · {formatBs(halfBoxPricing.unitPriceBs)} Bs
                                                     </span>
                                                 </p>
                                             )}
@@ -266,38 +290,36 @@ function CategoryBar({
                     {hasMore && (
                         <div className="flex justify-center mt-3">
                             <button
+                                type="button"
                                 onClick={() => { triggerHaptic && triggerHaptic(); setVisibleCount(prev => prev + PAGE_SIZE); }}
-                                className="flex items-center gap-1.5 px-5 py-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl text-xs font-bold text-slate-500 dark:text-slate-400 hover:border-brand hover:text-brand-dark transition-all active:scale-95 shadow-sm"
+                                className="min-h-[44px] flex items-center gap-1.5 px-5 py-2.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl text-xs font-bold text-slate-600 dark:text-slate-300 hover:border-brand hover:text-brand-dark transition-all active:scale-95 shadow-sm"
                             >
                                 <ChevronDown size={14} />
-                                Cargar Mas ({filteredByCategory.length - visibleCount} restantes)
+                                Ver más ({filteredByCategory.length - visibleCount} restantes)
                             </button>
                         </div>
                     )}
 
                     {filteredByCategory.length === 0 && (
-                        <div className="text-center py-10">
-                            <Package size={32} className="mx-auto text-slate-300 dark:text-slate-700 mb-2" />
-                            <p className="text-xs text-slate-400 font-medium">Sin productos en esta categoria</p>
+                        <div className="text-center py-10 space-y-2">
+                            <Package size={32} className="mx-auto text-slate-300 dark:text-slate-700" />
+                            <p className="text-xs text-slate-400 font-medium">
+                                {hideOutOfStock && outOfStockCount > 0
+                                    ? `No hay productos con existencia en esta categoría (${outOfStockCount} agotados ocultos)`
+                                    : 'Sin productos en esta categoría'}
+                            </p>
+                            {hideOutOfStock && outOfStockCount > 0 && onToggleHideOutOfStock && (
+                                <button
+                                    type="button"
+                                    onClick={onToggleHideOutOfStock}
+                                    className="min-h-[44px] px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-bold text-slate-600 dark:text-slate-300 hover:border-brand transition-all active:scale-95"
+                                >
+                                    Mostrar {outOfStockCount} agotados
+                                </button>
+                            )}
                         </div>
                     )}
-
-                    {/* ── FOOTER DE ATAJOS DE TECLADO ── */}
-                    <div className="shrink-0 mt-4 flex items-center justify-center gap-3 flex-wrap py-2 border-t border-slate-100 dark:border-slate-800/60">
-                        {[
-                            { key: 'F2', label: 'BUSCAR' },
-                            { key: '*', label: 'CICLAR UNIDAD' },
-                            { key: 'ENTER', label: 'AGREGAR' },
-                            { key: 'F9', label: 'COBRAR' },
-                        ].map(({ key, label }) => (
-                            <span key={key} className="flex items-center gap-1 text-[9px] font-bold text-slate-400">
-                                <kbd className="bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded px-1.5 py-0.5 font-mono text-slate-500 dark:text-slate-300 shadow-sm">{key}</kbd>
-                                {label}
-                            </span>
-                        ))}
-                    </div>
                 </div>
-            )}
         </div>
     );
 }

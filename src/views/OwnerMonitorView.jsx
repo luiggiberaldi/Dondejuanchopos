@@ -38,7 +38,7 @@ import {
     Wallet, ArrowDownRight,
     ShieldCheck, Hash, AlertTriangle, Search, X, ChevronLeft, ChevronRight,
     MinusCircle, PlusCircle, Pencil, Trash2, Plus, UploadCloud, Sparkles, Gift, RotateCcw, Lock, Unlock, HandCoins,
-    Wrench, Truck, User, Lightbulb, Box, Home, Receipt, BarChart3, ShoppingBag, SlidersHorizontal, BookOpen
+    Wrench, Truck, User, Lightbulb, Box, Home, Receipt, BarChart3, ShoppingBag, SlidersHorizontal, BookOpen, Percent
 } from 'lucide-react';
 import {
     getEffectiveSaleTotalBs,
@@ -80,6 +80,7 @@ const MAIN_SUPERVISOR_TABS = [
         defaultSubTab: 'activo',
         subTabs: [
             { id: 'activo', label: 'Turno Activo', shortLabel: 'Turno', icon: Clock },
+            { id: 'descuentos', label: 'Descuentos', shortLabel: 'Desc.', icon: Percent },
             { id: 'cierres', label: 'Historial de Cierres', shortLabel: 'Cierres', icon: Lock },
         ]
     },
@@ -124,6 +125,38 @@ export default function OwnerMonitorView({ theme, toggleTheme, triggerHaptic }) 
     const bcvRate = rates?.bcv?.price || effectiveRate;
     const { isConnected, lastSync, loading: syncLoading, triggerRefresh, posLastSeen, isPosOnline, presenceError } = useMonitorSync(pairedDeviceId);
 
+    // Alerta en tiempo real cuando la caja aplica un descuento:
+    // muestra toast + notificación del navegador y dispara refresh inmediato de ventas
+    // sin esperar el ciclo de 3 min de bodega_sales_v1.
+    useEffect(() => {
+        const timers = [];
+        const handleDiscountAlert = (event) => {
+            const row = event?.detail;
+            if (!row?.message) return;
+            showToast(row.message, 'warning', 8000);
+            triggerHaptic?.();
+            try {
+                if (typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'granted') {
+                    new Notification('🏷️ Descuento en Caja', {
+                        body: row.message,
+                        icon: '/apple-touch-icon.png',
+                        tag: `discount-alert-${row.id || Date.now()}`,
+                    });
+                }
+            } catch {
+                // Entornos SW-only o permiso bloqueado
+            }
+            // Refrescar ventas a los 1.5s y 4.5s para dar margen al push de bodega_sales_v1 desde caja
+            timers.push(setTimeout(() => triggerRefresh?.(), 1500));
+            timers.push(setTimeout(() => triggerRefresh?.(), 4500));
+        };
+        window.addEventListener('dj_discount_alert_received', handleDiscountAlert);
+        return () => {
+            window.removeEventListener('dj_discount_alert_received', handleDiscountAlert);
+            timers.forEach(t => clearTimeout(t));
+        };
+    }, [triggerRefresh, triggerHaptic]);
+
     const [sales, setSales] = useState([]);
     const [customers, setCustomers] = useState([]);
     const [suppliers, setSuppliers] = useState([]);
@@ -144,6 +177,7 @@ export default function OwnerMonitorView({ theme, toggleTheme, triggerHaptic }) 
         : (supervisorUser?.nombre || 'Supervisor');
     const queue = useSupervisorCommandQueue({
         pairedDeviceId,
+        monitorDeviceId,
         products,
         setProducts,
         supervisorUser,
@@ -193,6 +227,7 @@ export default function OwnerMonitorView({ theme, toggleTheme, triggerHaptic }) 
         effectiveRate,
         bcvRate,
         pairedDeviceId,
+        monitorDeviceId,
         supervisorUser,
         copEnabled,
         tasaCop,
@@ -375,6 +410,7 @@ export default function OwnerMonitorView({ theme, toggleTheme, triggerHaptic }) 
     } = inventory;
     const payroll = useMonitorPayroll({
         pairedDeviceId,
+        monitorDeviceId,
         supabaseCloud,
         supervisorUser,
         triggerHaptic,
@@ -663,6 +699,7 @@ export default function OwnerMonitorView({ theme, toggleTheme, triggerHaptic }) 
         outOfStockProducts,
         paginatedProducts,
         pairedDeviceId,
+        monitorDeviceId,
         payrollDetail,
         payrollDetailError,
         payrollDetailLoading,

@@ -6,6 +6,7 @@ import { round2 } from '../utils/dinero';
 import { CurrencyService } from '../services/CurrencyService'; // FIN-026: safeParse en vez de parseFloat.
 import { SALES_KEY } from './useSalesData';
 import { useAuthStore } from './store/useAuthStore';
+import { enqueueAndSendDiscountAlert } from '../utils/discountAlertPush';
 import { sniperLog } from '../utils/sniperPayDiagnostic';
 import { checkoutEnd } from '../utils/checkoutTelemetry';
 import { findOpenApertura } from '../utils/shiftScope';
@@ -132,6 +133,9 @@ export function useCheckoutFlow({
         setShowConfetti(true);
         notifyLowStock(result.updatedProducts);
         notifySaleComplete && notifySaleComplete(result.sale);
+        if (!result.duplicate && Number(result.sale?.discountAmountUsd || 0) > 0) {
+            enqueueAndSendDiscountAlert(result.sale).catch(() => {});
+        }
 
         // Despachar evento para que el Dashboard se entere en caliente
         window.dispatchEvent(new CustomEvent('sales-updated'));

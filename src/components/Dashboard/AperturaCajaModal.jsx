@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Lock, DollarSign, X, Check } from 'lucide-react';
+import { Lock, DollarSign, X, Check, AlertTriangle } from 'lucide-react';
 
 export default function AperturaCajaModal({ isOpen, onClose, onConfirm, copEnabled, copPrimary }) {
     const [usd, setUsd] = useState('');
@@ -35,9 +35,10 @@ export default function AperturaCajaModal({ isOpen, onClose, onConfirm, copEnabl
             onClick={onClose}
         >
             <div
-                className="bg-white dark:bg-slate-900 w-full sm:max-w-sm rounded-t-[2rem] sm:rounded-[2rem] p-6 shadow-2xl animate-in slide-in-from-bottom-6 duration-250"
+                className="bg-white dark:bg-slate-900 w-full sm:max-w-sm max-h-[92vh] flex flex-col rounded-t-[2rem] sm:rounded-[2rem] shadow-2xl overflow-hidden animate-in slide-in-from-bottom-6 duration-250"
                 onClick={e => e.stopPropagation()}
             >
+                <div className="flex-1 min-h-0 overflow-y-auto p-6 pb-4">
                 {/* Header */}
                 <div className="flex items-center justify-between mb-6">
                     <div className="flex items-center gap-3">
@@ -129,7 +130,7 @@ export default function AperturaCajaModal({ isOpen, onClose, onConfirm, copEnabl
                     {(parseFloat(usd) > 100 && (parseFloat(bs) < 50 || parseFloat(usd) > parseFloat(bs))) && (
                         <div className="p-3 bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 rounded-xl space-y-2 text-rose-800 dark:text-rose-300 text-xs">
                             <div className="flex items-center justify-between font-black">
-                                <span>⚠️ ¿Revisaste los montos?</span>
+                                <span className="inline-flex items-center gap-1.5"><AlertTriangle size={14} className="shrink-0" /> ¿Revisaste los montos?</span>
                                 <span className="text-[10px] bg-rose-200 dark:bg-rose-900 px-1.5 py-0.5 rounded font-mono">Posible Error</span>
                             </div>
                             <p className="text-[11px] leading-tight opacity-90">
@@ -173,24 +174,28 @@ export default function AperturaCajaModal({ isOpen, onClose, onConfirm, copEnabl
                             Este monto <strong>se sumará a la caja física</strong> al final del día. El Cierre de Caja lo descontará automáticamente para mostrar las ganancias reales del día.
                         </p>
                     </div>
+                </div>
+                </div>
 
-                    {/* Actions */}
-                    <div className="flex gap-3 pt-1">
-                        <button
-                            onClick={onClose}
-                            className="flex-1 py-3 text-sm font-bold text-slate-500 bg-slate-100 dark:bg-slate-800 rounded-xl hover:bg-slate-200 dark:hover:bg-slate-700 active:scale-95 transition-all"
-                        >
-                            Cancelar
-                        </button>
-                        <button
-                            onClick={handleConfirm}
-                            disabled={isSubmitting}
-                            className="flex-2 flex-[2] py-3 flex items-center justify-center gap-2 bg-emerald-500 hover:bg-emerald-600 text-white font-black text-sm rounded-xl active:scale-95 transition-all shadow-md shadow-emerald-500/20 disabled:opacity-60"
-                        >
-                            <Check size={16} />
-                            Aperturar Caja
-                        </button>
-                    </div>
+                {/* Actions — siempre visible en 768px */}
+                <div className="shrink-0 flex gap-3 px-6 py-4 bg-white dark:bg-slate-900 border-t border-slate-100 dark:border-slate-800">
+                    <button
+                        type="button"
+                        onClick={onClose}
+                        disabled={isSubmitting}
+                        className="flex-1 min-h-[44px] py-3 text-sm font-bold text-slate-500 bg-slate-100 dark:bg-slate-800 rounded-xl hover:bg-slate-200 dark:hover:bg-slate-700 active:scale-95 transition-all"
+                    >
+                        Cancelar
+                    </button>
+                    <button
+                        type="button"
+                        onClick={handleConfirm}
+                        disabled={isSubmitting}
+                        className="flex-[2] min-h-[44px] py-3 flex items-center justify-center gap-2 bg-emerald-500 hover:bg-emerald-600 text-white font-black text-sm rounded-xl active:scale-95 transition-all shadow-md shadow-emerald-500/20 disabled:opacity-60"
+                    >
+                        <Check size={16} />
+                        {isSubmitting ? 'Abriendo...' : 'Aperturar Caja'}
+                    </button>
                 </div>
             </div>
         </div>

@@ -193,6 +193,11 @@ export default function SalesHistory({
                                         {s.customerName || 'Consumidor Final'} 
                                         {s.tipo === 'VENTA_FIADA' && <span className="text-[9px] bg-amber-100 text-amber-600 px-1 rounded uppercase font-black">Fiado</span>}
                                         {hasCashea && <span className="text-[9px] bg-purple-100 dark:bg-purple-900/40 text-purple-600 dark:text-purple-400 px-1.5 py-0.5 rounded uppercase font-black flex items-center gap-0.5"><CasheaIcon size={10} /> Cashea</span>}
+                                        {Number(s.discountAmountUsd || 0) > 0 && (
+                                            <span className="text-[9px] bg-amber-100 dark:bg-amber-900/40 text-amber-700 dark:text-amber-300 px-1.5 py-0.5 rounded uppercase font-black">
+                                                Desc -${Number(s.discountAmountUsd).toFixed(2)}
+                                            </span>
+                                        )}
                                         {(changeLedger.owed.usd > 0.009 || changeLedger.owed.bs > 0.009) && <span className="text-[9px] bg-amber-100 dark:bg-amber-900/40 text-amber-700 dark:text-amber-300 px-1.5 py-0.5 rounded uppercase font-black">Vuelto Fuera</span>}
                                         {(changeLedger.wallet.usd > 0.009 || changeLedger.wallet.bs > 0.009) && <span className="text-[9px] bg-sky-100 dark:bg-sky-900/40 text-sky-700 dark:text-sky-300 px-1.5 py-0.5 rounded uppercase font-black">Abono</span>}
                                         {(changeLedger.voucher.usd > 0.009 || changeLedger.voucher.bs > 0.009) && <span className="text-[9px] bg-purple-100 dark:bg-purple-900/40 text-purple-700 dark:text-purple-300 px-1.5 py-0.5 rounded uppercase font-black">Voucher</span>}
@@ -351,6 +356,19 @@ export default function SalesHistory({
                                                     </div>
                                                 );
                                             })}
+                                        </div>
+                                    )}
+
+                                    {Number(s.discountAmountUsd || 0) > 0 && (
+                                        <div className="mb-2 px-2.5 py-1.5 rounded-lg bg-amber-50 dark:bg-amber-950/30 border border-amber-200/70 dark:border-amber-800/50 flex flex-wrap items-center justify-between gap-1 text-[11px]">
+                                            <span className="font-bold text-amber-800 dark:text-amber-300">
+                                                Descuento{s.discountReasonLabel ? ` · ${s.discountReasonLabel}` : ''}
+                                                {s.discountApprovedBy ? ` (PIN: ${s.discountApprovedBy})` : ''}
+                                            </span>
+                                            <span className="font-black text-amber-700 dark:text-amber-300">
+                                                -${Number(s.discountAmountUsd).toFixed(2)}
+                                                {Number(s.discountAmountBs || 0) > 0 ? ` (-Bs ${formatBs(s.discountAmountBs)})` : ''}
+                                            </span>
                                         </div>
                                     )}
 
