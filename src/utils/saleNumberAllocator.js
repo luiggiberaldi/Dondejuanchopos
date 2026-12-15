@@ -47,6 +47,11 @@ const CLAIM_MAX_AGE_MS = 24 * 60 * 60 * 1000; // los reclamos coordinan por 24h
 // compartido de 2.5s, el camino sano (~1-1.4s) pasa normal y una red lenta cae
 // rápido al número local provisional sin trancar la fila de caja.
 const ALLOC_TIMEOUT_MS = 2500;
+const DIRECT_FALLBACK_CODES = [
+    'POS_SYNC_DEVICE_NOT_REGISTERED',
+    'POS_SALE_NUMBER_LOCAL_MAX_OUT_OF_RANGE',
+    'POS_SALE_NUMBER_RATE_LIMIT',
+];
 // FASE 2: la caché de monitor ya NO se duplica aquí. Se consume la única
 // implementación (salesPushMerge.resolveMonitorDeviceId), que cachea bajo la
 // clave CON sufijo `dj_cloud_merge_monitor_id_${deviceId}`. La copia local
@@ -155,6 +160,30 @@ export async function allocateSaleNumber(deviceId, { localSales = null, client =
     const withBudget = (promise) => withTimeout(promise, deadline - Date.now());
     try {
         if (!client || !deviceId) throw new Error('alloc-sin-cliente');
+
+        // ── Vía rápida v1.2.5: 1 solo RPC atómico con lock + compactación en servidor ──
+        if (typeof client.rpc === 'function') {
+            // Un timeout aquí lanza 'alloc-timeout' → catch externo → provisional directo.
+            const atomicRes = await withBudget(client.rpc('allocate_sale_number', {
+                p_device_id: deviceId,
+                p_local_max: localMax,
+                p_instance_id: getInstanceIdSafe(),
+            }));
+            const err = atomicRes?.error;
+            if (!err) {
+                const assigned = Number(atomicRes?.data?.sale_number);
+                if (atomicRes?.data?.success === true && Number.isFinite(assigned) && assigned > localMax) {
+                    return { saleNumber: assigned, provisional: false, source: 'cloud' };
+                }
+                throw new Error('alloc-atomic-respuesta-invalida');
+            }
+            const msg = String(err.message || '');
+            if (DIRECT_FALLBACK_CODES.some((c) => msg.includes(c))) {
+                throw new Error('alloc-atomic: ' + msg.slice(0, 100));
+            }
+            // PGRST202 (RPC no desplegado) u otro error no clasificado → continúa con
+            // Capa 1 + Capa 2 existentes (sin cambios), usando el presupuesto restante.
+        }
 
         // ── Capa 1: línea base liviana vía get_sales_max_number (~119 bytes) ──
         // Evita descargar 5+ MB de Doc 60 en cada venta (~1 GB/día de egress).

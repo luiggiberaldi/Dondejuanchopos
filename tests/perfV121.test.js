@@ -7,12 +7,15 @@ import path from 'node:path';
 const ROOT = path.resolve(__dirname, '..');
 
 describe('v1.2.1 — Optimizaciones de egress, polling y limpieza Realtime', () => {
-    it('allocateSaleNumber usa get_sales_max_number (~119 B) sin llamar read_paired_audit_documents', async () => {
+    it('cuando allocate_sale_number no está disponible (PGRST202), cae a get_sales_max_number (~119 B) sin llamar read_paired_audit_documents', async () => {
         const rpcCalls = [];
         const insertedClaims = [];
         const fakeClient = {
             rpc: vi.fn(async (name, params) => {
                 rpcCalls.push({ name, params });
+                if (name === 'allocate_sale_number') {
+                    return { data: null, error: { code: 'PGRST202', message: 'Could not find function' } };
+                }
                 if (name === 'get_sales_max_number') {
                     return { data: { success: true, max_sale_number: 1934, total_records: 2196 }, error: null };
                 }
@@ -69,7 +72,7 @@ describe('v1.2.1 — Optimizaciones de egress, polling y limpieza Realtime', () 
         expect(res.provisional).toBe(false);
         expect(res.source).toBe('cloud');
         expect(res.saleNumber).toBe(1935);
-        expect(rpcCalls.map((c) => c.name)).toEqual(['get_sales_max_number']);
+        expect(rpcCalls.map((c) => c.name)).toEqual(['allocate_sale_number', 'get_sales_max_number']);
     });
 
     it('compactInventoryOperationsPayload conserva últimos 30d + operaciones pendientes antiguas y no muta el local', () => {
