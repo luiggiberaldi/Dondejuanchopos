@@ -1,14 +1,16 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
-import { X, Percent, DollarSign, Calculator, ShieldAlert, Lock, CheckCircle2, Tag } from 'lucide-react';
+import { X, DollarSign, Calculator, ShieldAlert, Lock, CheckCircle2, Tag, ShieldCheck } from 'lucide-react';
 import { formatCop, formatBs } from '../../utils/calculatorUtils';
 import { verifyPin } from '../../utils/crypto';
 import { useAuthStore } from '../../hooks/store/useAuthStore';
 import {
     DISCOUNT_REASONS,
+    computePriceOverrideDiscount,
     evaluateDiscountAuthorization,
     getDiscountReasonLabel,
     loadDiscountPolicy,
 } from '../../utils/discountPolicy';
+import { round2, subR } from '../../utils/dinero';
 
 export default function DiscountModal({
     currentDiscount,
@@ -34,11 +36,40 @@ export default function DiscountModal({
 
     const isItemMode = Boolean(targetItem?.item);
     const activeDiscount = isItemMode ? targetItem.item.discount : currentDiscount;
-    const baseSubtotalUsd = isItemMode ? Number(targetItem.subtotalUsd || 0) : Number(cartSubtotalUsd || 0);
-    const baseSubtotalBs = isItemMode ? Number(targetItem.subtotalBs || 0) : Number(cartSubtotalBs || 0);
+    const baseSubtotalUsd = isItemMode ? round2(Number(targetItem.subtotalUsd || 0)) : round2(Number(cartSubtotalUsd || 0));
+    const baseSubtotalBs = isItemMode ? round2(Number(targetItem.subtotalBs || 0)) : round2(Number(cartSubtotalBs || 0));
 
-    const [type, setType] = useState(activeDiscount?.type || 'percentage');
-    const [value, setValue] = useState(activeDiscount?.value ? String(activeDiscount.value) : '');
+    const isDualPriceItem = Boolean(
+        isItemMode && (
+            Number(targetItem?.item?.precioBsFijo || 0) > 0 ||
+            targetItem?.item?.tipoPrecio === 'bs_fijo' ||
+            targetItem?.item?.tipoPrecio === 'dual_usd' ||
+            targetItem?.item?.priceMode === 'bs_fijo' ||
+            targetItem?.item?.priceMode === 'dual_usd'
+        )
+    );
+
+    // Moneda strictly 'usd' | 'bs' (sin %)
+    const initialCurrency = activeDiscount?.type === 'fixed_bs' ? 'bs' : 'usd';
+    // Tanto en artículo como en venta completa: por defecto "Precio/Total final"
+    const initialEntryMode = activeDiscount?.mode === 'subtract' ? 'subtract' : 'price_override';
+
+    const computeInitialInputValue = () => {
+        if (!activeDiscount || !(Number(activeDiscount.value) > 0)) return '';
+        if (initialEntryMode === 'price_override') {
+            if (activeDiscount.targetPrice != null && Number(activeDiscount.targetPrice) >= 0) {
+                return String(activeDiscount.targetPrice);
+            }
+            const base = initialCurrency === 'bs' ? baseSubtotalBs : baseSubtotalUsd;
+            const computed = round2(Math.max(0, subR(base, Number(activeDiscount.value) || 0)));
+            return String(computed);
+        }
+        return String(activeDiscount.value);
+    };
+
+    const [currency, setCurrency] = useState(initialCurrency);
+    const [entryMode, setEntryMode] = useState(initialEntryMode);
+    const [value, setValue] = useState(computeInitialInputValue);
     const [reason, setReason] = useState(activeDiscount?.reason || '');
     const [note, setNote] = useState(activeDiscount?.note || '');
     const [adminPin, setAdminPin] = useState('');
@@ -52,7 +83,36 @@ export default function DiscountModal({
         return () => clearTimeout(id);
     }, []);
 
-    const numValue = parseFloat(value) || 0;
+    const hasTypedValue = String(value).trim() !== '';
+    const numValue = hasTypedValue ? parseFloat(String(value).replace(',', '.')) : NaN;
+
+    // Si está en modo "Precio/Total final", convertimos a descuento equivalente (fixed / fixed_bs)
+    const priceOverrideEval = useMemo(() => {
+        if (entryMode !== 'price_override') return null;
+        if (!hasTypedValue) {
+            return {
+                valid: false,
+                error: null,
+                type: currency === 'bs' ? 'fixed_bs' : 'fixed',
+                value: 0,
+                discountUsd: 0,
+                discountBs: 0,
+                finalUsd: baseSubtotalUsd,
+                finalBs: baseSubtotalBs,
+            };
+        }
+        return computePriceOverrideDiscount({
+            baseUsd: baseSubtotalUsd,
+            baseBs: baseSubtotalBs,
+            currency,
+            newPrice: numValue,
+        });
+    }, [entryMode, hasTypedValue, currency, baseSubtotalUsd, baseSubtotalBs, numValue]);
+
+    const effectiveDiscountType = currency === 'bs' ? 'fixed_bs' : 'fixed';
+    const effectiveDiscountValue = entryMode === 'price_override'
+        ? (priceOverrideEval?.valid ? priceOverrideEval.value : 0)
+        : (Number.isFinite(numValue) && numValue > 0 ? numValue : 0);
 
     const authEval = useMemo(() => evaluateDiscountAuthorization({
         policy,
@@ -63,13 +123,13 @@ export default function DiscountModal({
         targetSubtotalBs: baseSubtotalBs,
         effectiveRate,
         otherSaleDiscountsUsd,
-        discountType: type,
-        discountValue: numValue,
+        discountType: effectiveDiscountType,
+        discountValue: effectiveDiscountValue,
         shiftUsedUsd,
     }), [
         policy, userRole, isItemMode, targetItem, cart,
         cartSubtotalUsd, baseSubtotalUsd, baseSubtotalBs,
-        effectiveRate, otherSaleDiscountsUsd, type, numValue, shiftUsedUsd,
+        effectiveRate, otherSaleDiscountsUsd, effectiveDiscountType, effectiveDiscountValue, shiftUsedUsd,
     ]);
 
     const {
@@ -78,6 +138,7 @@ export default function DiscountModal({
         newTotalUsd,
         newTotalBs,
         requiresAdminPin,
+        requiresSupervisorApproval,
         blockedReason,
         remainingShiftUsd,
     } = authEval;
@@ -104,24 +165,24 @@ export default function DiscountModal({
         setPinError('');
         setReasonError('');
 
+        if (entryMode === 'price_override' && hasTypedValue && priceOverrideEval?.error) {
+            return;
+        }
+
         if (discountAmountUsd <= 0 && discountAmountBs <= 0) {
             handleClear();
             return;
         }
 
-        if (policy.requireReason && !isAdmin) {
-            if (!reason) {
-                setReasonError('Selecciona un motivo para aplicar el descuento.');
-                return;
-            }
-            if (reason === 'otro' && note.trim().length < 3) {
-                setReasonError('Escribe una nota corta (mín. 3 caracteres).');
-                return;
-            }
+        if (reason === 'otro' && note.trim().length > 0 && note.trim().length < 2) {
+            setReasonError('Escribe una nota corta.');
+            return;
         }
 
         let approvedBy = null;
-        let authMode = isAdmin ? 'admin_direct' : 'auto_cap';
+        let authMode = isAdmin
+            ? 'admin_direct'
+            : (requiresSupervisorApproval ? 'pending_approval' : 'auto_cap');
 
         if (requiresAdminPin) {
             setVerifyingPin(true);
@@ -138,12 +199,16 @@ export default function DiscountModal({
             }
         }
 
-        const effectiveReason = reason || (isAdmin ? 'promo' : 'otro');
-        const reasonLabel = getDiscountReasonLabel(effectiveReason, note);
+        const effectiveReason = reason || null;
+        const reasonLabel = effectiveReason ? getDiscountReasonLabel(effectiveReason, note) : (note.trim() || 'Sin motivo');
 
         onApply({
-            type,
-            value: numValue,
+            type: effectiveDiscountType,
+            value: effectiveDiscountValue,
+            mode: entryMode,
+            targetPrice: (entryMode === 'price_override' && Number.isFinite(numValue))
+                ? round2(numValue)
+                : null,
             reason: effectiveReason,
             reasonLabel,
             note: note.trim(),
@@ -155,8 +220,10 @@ export default function DiscountModal({
 
     const handleClear = () => {
         onApply({
-            type: 'percentage',
+            type: 'fixed',
             value: 0,
+            mode: null,
+            targetPrice: null,
             reason: null,
             reasonLabel: null,
             note: '',
@@ -165,6 +232,10 @@ export default function DiscountModal({
             authMode: null,
         });
     };
+
+    const priceError = (entryMode === 'price_override' && hasTypedValue)
+        ? priceOverrideEval?.error
+        : null;
 
     return (
         <div className="fixed inset-0 z-[200] flex items-center justify-center bg-slate-900/60 backdrop-blur-sm animate-in fade-in duration-200 p-3" onClick={onClose}>
@@ -177,7 +248,7 @@ export default function DiscountModal({
                     <div className="min-w-0 pr-2">
                         <h3 className="font-black text-slate-800 dark:text-white text-base sm:text-lg flex items-center gap-2">
                             {isItemMode ? <Tag size={18} className="text-amber-500 shrink-0" /> : <Calculator size={20} className="text-brand shrink-0" />}
-                            <span className="truncate">{isItemMode ? 'Descuento a este producto' : 'Descuento a toda la venta'}</span>
+                            <span className="truncate">{isItemMode ? 'Cambiar precio / Descuento' : 'Descuento a toda la venta'}</span>
                         </h3>
                         {isItemMode ? (
                             <p className="text-xs font-bold text-amber-600 dark:text-amber-400 truncate mt-0.5">
@@ -185,14 +256,16 @@ export default function DiscountModal({
                             </p>
                         ) : (
                             <p className="text-xs font-medium text-slate-500 dark:text-slate-400 mt-0.5">
-                                Se aplica al total de toda la cesta
+                                Se resta al total de toda la cesta
                             </p>
                         )}
                         {!isAdmin && (
                             <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 mt-0.5">
-                                {policy.enabledForCashier && policy.maxPercentPerSale > 0 && policy.maxUsdPerSale > 0
-                                    ? `Límite: máx ${policy.maxPercentPerSale}% / $${policy.maxUsdPerSale.toFixed(2)} · Turno disp: $${remainingShiftUsd.toFixed(2)}`
-                                    : 'Requiere autorización con PIN de Administrador'}
+                                {policy.requireSupervisorApproval
+                                    ? 'Requiere aprobación del Supervisor (o PIN Admin) al cobrar'
+                                    : (policy.enabledForCashier && policy.maxUsdPerSale > 0
+                                        ? `Límite autónomo: $${policy.maxUsdPerSale.toFixed(2)} venta · Turno disp: $${remainingShiftUsd.toFixed(2)}`
+                                        : 'Requiere autorización con PIN de Administrador')}
                             </p>
                         )}
                     </div>
@@ -202,39 +275,72 @@ export default function DiscountModal({
                 </div>
 
                 {/* Body */}
-                <form onSubmit={handleSubmit} className="p-4 sm:p-5 flex flex-col gap-4 overflow-y-auto">
-                    {/* Toggle Type: % | USD | Bs */}
-                    <div className="grid grid-cols-3 bg-slate-100 dark:bg-slate-950 p-1.5 rounded-2xl shadow-inner gap-1">
+                <form onSubmit={handleSubmit} className="p-4 sm:p-5 flex flex-col gap-3.5 overflow-y-auto">
+                    {/* Selector de modo: Precio/Total final vs Restar monto */}
+                    <div className="grid grid-cols-2 bg-slate-100 dark:bg-slate-950 p-1 rounded-2xl gap-1">
                         <button
                             type="button"
-                            onClick={() => { setType('percentage'); setValue(''); setPinError(''); inputRef.current?.focus(); }}
-                            className={`flex items-center justify-center gap-1.5 py-2.5 text-xs sm:text-sm font-bold rounded-xl transition-all duration-200 ${type === 'percentage' ? 'bg-white dark:bg-slate-900 shadow-sm text-brand-dark dark:text-brand ring-1 ring-slate-900/5 dark:ring-white/10' : 'text-slate-500 hover:text-slate-700 dark:hover:text-slate-300'}`}
+                            onClick={() => { setEntryMode('price_override'); setValue(''); setPinError(''); inputRef.current?.focus(); }}
+                            className={`py-2 text-xs font-black rounded-xl transition-all ${entryMode === 'price_override'
+                                ? 'bg-white dark:bg-slate-900 shadow-sm text-brand-dark dark:text-brand ring-1 ring-slate-900/5 dark:ring-white/10'
+                                : 'text-slate-500 hover:text-slate-700 dark:hover:text-slate-300'}`}
                         >
-                            <Percent size={14} /> Porcentaje
+                            {isItemMode ? 'Precio final' : 'Total final'}
                         </button>
                         <button
                             type="button"
-                            onClick={() => { setType('fixed'); setValue(''); setPinError(''); inputRef.current?.focus(); }}
-                            className={`flex items-center justify-center gap-1.5 py-2.5 text-xs sm:text-sm font-bold rounded-xl transition-all duration-200 ${type === 'fixed' ? 'bg-white dark:bg-slate-900 shadow-sm text-emerald-600 dark:text-emerald-400 ring-1 ring-slate-900/5 dark:ring-white/10' : 'text-slate-500 hover:text-slate-700 dark:hover:text-slate-300'}`}
+                            onClick={() => { setEntryMode('subtract'); setValue(''); setPinError(''); inputRef.current?.focus(); }}
+                            className={`py-2 text-xs font-black rounded-xl transition-all ${entryMode === 'subtract'
+                                ? 'bg-white dark:bg-slate-900 shadow-sm text-amber-600 dark:text-amber-400 ring-1 ring-slate-900/5 dark:ring-white/10'
+                                : 'text-slate-500 hover:text-slate-700 dark:hover:text-slate-300'}`}
                         >
-                            <DollarSign size={14} /> USD
-                        </button>
-                        <button
-                            type="button"
-                            onClick={() => { setType('fixed_bs'); setValue(''); setPinError(''); inputRef.current?.focus(); }}
-                            className={`flex items-center justify-center gap-1 py-2.5 text-xs sm:text-sm font-bold rounded-xl transition-all duration-200 ${type === 'fixed_bs' ? 'bg-white dark:bg-slate-900 shadow-sm text-amber-600 dark:text-amber-400 ring-1 ring-slate-900/5 dark:ring-white/10' : 'text-slate-500 hover:text-slate-700 dark:hover:text-slate-300'}`}
-                        >
-                            Bs
+                            Restar monto
                         </button>
                     </div>
 
+                    {/* Selector de moneda: SOLO USD ($) | Bs */}
+                    <div className="grid grid-cols-2 bg-slate-100 dark:bg-slate-950 p-1.5 rounded-2xl shadow-inner gap-1.5">
+                        <button
+                            type="button"
+                            onClick={() => { setCurrency('usd'); setValue(''); setPinError(''); inputRef.current?.focus(); }}
+                            className={`flex items-center justify-center gap-1.5 py-2.5 text-sm font-black rounded-xl transition-all duration-200 ${currency === 'usd'
+                                ? 'bg-white dark:bg-slate-900 shadow-sm text-emerald-600 dark:text-emerald-400 ring-1 ring-slate-900/5 dark:ring-white/10'
+                                : 'text-slate-500 hover:text-slate-700 dark:hover:text-slate-300'}`}
+                        >
+                            <DollarSign size={15} /> Dólares ($)
+                        </button>
+                        <button
+                            type="button"
+                            onClick={() => { setCurrency('bs'); setValue(''); setPinError(''); inputRef.current?.focus(); }}
+                            className={`flex items-center justify-center gap-1.5 py-2.5 text-sm font-black rounded-xl transition-all duration-200 ${currency === 'bs'
+                                ? 'bg-white dark:bg-slate-900 shadow-sm text-amber-600 dark:text-amber-400 ring-1 ring-slate-900/5 dark:ring-white/10'
+                                : 'text-slate-500 hover:text-slate-700 dark:hover:text-slate-300'}`}
+                        >
+                            Bolívares (Bs)
+                        </button>
+                    </div>
+
+                    {isDualPriceItem && (
+                        <p className="text-[11px] font-semibold text-indigo-700 dark:text-indigo-300 bg-indigo-50 dark:bg-indigo-950/40 border border-indigo-200/70 dark:border-indigo-800/60 px-3 py-1.5 rounded-xl">
+                            Doble precio (${baseSubtotalUsd.toFixed(2)} / {formatBs(baseSubtotalBs)} Bs) — elige la moneda en que acordaste el precio.
+                        </p>
+                    )}
+
                     {/* Input Area */}
-                    <div>
+                    <div className="space-y-1.5">
+                        <label className="text-xs font-bold text-slate-600 dark:text-slate-300 flex items-center justify-between">
+                            <span>
+                                {entryMode === 'price_override'
+                                    ? `${isItemMode ? 'Nuevo precio final' : 'Nuevo total final'} (${currency === 'bs' ? 'Bs' : '$'})`
+                                    : `Monto a descontar (${currency === 'bs' ? 'Bs' : '$'})`}
+                            </span>
+                            <span className="text-[11px] font-semibold text-slate-400">
+                                Actual: {currency === 'bs' ? `${formatBs(baseSubtotalBs)} Bs` : `$${baseSubtotalUsd.toFixed(2)}`}
+                            </span>
+                        </label>
                         <div className="relative group">
                             <div className="absolute inset-y-0 left-4 flex items-center pointer-events-none">
-                                {type === 'percentage' ? (
-                                    <Percent size={20} className="text-slate-400 group-focus-within:text-brand transition-colors" />
-                                ) : type === 'fixed_bs' ? (
+                                {currency === 'bs' ? (
                                     <span className="text-sm font-black text-slate-400 group-focus-within:text-amber-500 transition-colors">Bs</span>
                                 ) : (
                                     <DollarSign size={20} className="text-slate-400 group-focus-within:text-emerald-500 transition-colors" />
@@ -248,23 +354,24 @@ export default function DiscountModal({
                                 min="0"
                                 value={value}
                                 onChange={(e) => {
-                                    let val = e.target.value;
-                                    if (type === 'percentage' && parseFloat(val) > 100) val = '100';
-                                    setValue(val);
+                                    setValue(e.target.value);
                                     setPinError('');
                                 }}
                                 className="w-full bg-white dark:bg-slate-950 border-2 border-slate-200 dark:border-slate-800 rounded-2xl py-3.5 pl-12 pr-4 text-2xl font-black text-slate-800 dark:text-white placeholder:text-slate-300 dark:placeholder:text-slate-700 focus:outline-none focus:ring-4 focus:ring-brand/20 focus:border-brand transition-all text-center"
-                                placeholder={type === 'percentage' ? '0%' : type === 'fixed_bs' ? '0,00 Bs' : '0.00'}
+                                placeholder={currency === 'bs' ? '0,00 Bs' : '0.00'}
                                 autoFocus
                             />
                         </div>
+                        {priceError && (
+                            <p className="text-xs font-bold text-red-500">{priceError}</p>
+                        )}
                     </div>
 
                     {/* Motivo rápido */}
                     {(discountAmountUsd > 0 || discountAmountBs > 0) && (
                         <div className="space-y-2">
                             <label className="text-xs font-bold text-slate-600 dark:text-slate-300 flex items-center justify-between">
-                                <span>Motivo del descuento {!isAdmin && policy.requireReason && <span className="text-red-500">*</span>}</span>
+                                <span>Motivo del descuento <span className="text-slate-400 font-medium">(opcional)</span></span>
                                 {reason && <CheckCircle2 size={14} className="text-emerald-500" />}
                             </label>
                             <div className="flex flex-wrap gap-1.5">
@@ -300,13 +407,19 @@ export default function DiscountModal({
                         </div>
                     )}
 
-                    {/* Autorización Admin PIN cuando supera tope o baja del costo */}
+                    {/* Aviso de aprobación al cobrar o PIN Admin */}
                     {(discountAmountUsd > 0 || discountAmountBs > 0) && blockedReason && (
-                        <div className={`p-3.5 rounded-2xl border space-y-2.5 ${requiresAdminPin
-                            ? 'bg-amber-50 dark:bg-amber-950/40 border-amber-200 dark:border-amber-800/60'
-                            : 'bg-orange-50 dark:bg-orange-950/30 border-orange-200 dark:border-orange-800/50'}`}>
-                            <div className="flex items-start gap-2 text-xs font-bold text-amber-800 dark:text-amber-300">
-                                <ShieldAlert size={16} className="shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
+                        <div className={`p-3.5 rounded-2xl border space-y-2.5 ${requiresSupervisorApproval
+                            ? 'bg-indigo-50 dark:bg-indigo-950/30 border-indigo-200 dark:border-indigo-800/60'
+                            : requiresAdminPin
+                                ? 'bg-amber-50 dark:bg-amber-950/40 border-amber-200 dark:border-amber-800/60'
+                                : 'bg-orange-50 dark:bg-orange-950/30 border-orange-200 dark:border-orange-800/50'}`}>
+                            <div className={`flex items-start gap-2 text-xs font-bold ${requiresSupervisorApproval
+                                ? 'text-indigo-800 dark:text-indigo-200'
+                                : 'text-amber-800 dark:text-amber-300'}`}>
+                                {requiresSupervisorApproval
+                                    ? <ShieldCheck size={16} className="shrink-0 mt-0.5 text-indigo-600 dark:text-indigo-400" />
+                                    : <ShieldAlert size={16} className="shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />}
                                 <span>{blockedReason}</span>
                             </div>
                             {requiresAdminPin && (
@@ -331,7 +444,7 @@ export default function DiscountModal({
                     {/* Preview Area */}
                     <div className="bg-slate-50 dark:bg-slate-800/50 p-3.5 rounded-2xl border border-slate-100 dark:border-slate-800 space-y-1.5">
                         <div className="flex justify-between items-center text-xs sm:text-sm">
-                            <span className="text-slate-500 font-medium">{isItemMode ? 'Precio artículo:' : 'Subtotal:'}</span>
+                            <span className="text-slate-500 font-medium">{isItemMode ? 'Precio original:' : 'Subtotal:'}</span>
                             <div className="text-right">
                                 <span className="text-slate-700 dark:text-slate-300 font-bold block">
                                     ${baseSubtotalUsd.toFixed(2)}
@@ -342,7 +455,7 @@ export default function DiscountModal({
                             </div>
                         </div>
                         <div className="flex justify-between items-center text-xs sm:text-sm">
-                            <span className="text-red-500 font-medium tracking-tight">Descuento aplicado:</span>
+                            <span className="text-red-500 font-medium tracking-tight">Descuento:</span>
                             <div className="text-right">
                                 <span className="text-red-500 font-black block">
                                     -${discountAmountUsd.toFixed(2)}
@@ -354,46 +467,50 @@ export default function DiscountModal({
                         </div>
                         <div className="pt-2 mt-1 border-t border-slate-200 dark:border-slate-700 flex justify-between items-end">
                             <span className="text-xs sm:text-sm font-bold text-slate-600 dark:text-slate-400">
-                                {isItemMode ? 'Final artículo:' : 'Total Final:'}
+                                {isItemMode ? 'Queda en:' : 'Total Final:'}
                             </span>
                             <div className="text-right">
                                 {copEnabled && copPrimary && tasaCop > 0 ? (
-                                    <>
-                                        <span className="text-xl font-black text-amber-600 dark:text-amber-400 leading-none block">
-                                            {formatCop(newTotalUsd * tasaCop)} COP
-                                        </span>
-                                        <span className="text-xs font-bold text-slate-400 block">${newTotalUsd.toFixed(2)}</span>
-                                    </>
+                                    <span className="text-xl font-black text-amber-500 block leading-none">
+                                        {formatCop(newTotalUsd * tasaCop)} COP
+                                    </span>
                                 ) : (
                                     <>
-                                        <span className="text-xl font-black text-emerald-600 dark:text-emerald-400 leading-none block">
+                                        <span className="text-xl font-black text-slate-800 dark:text-white block leading-none">
                                             ${newTotalUsd.toFixed(2)}
                                         </span>
-                                        {copEnabled && tasaCop > 0 && (
-                                            <span className="text-[10px] font-bold text-slate-400 block">{formatCop(newTotalUsd * tasaCop)} COP</span>
-                                        )}
+                                        <span className="text-xs font-bold text-slate-400 mt-0.5 block">
+                                            {formatBs(newTotalBs)} Bs
+                                        </span>
                                     </>
                                 )}
-                                <span className="text-xs font-bold text-slate-400">Bs {formatBs(newTotalBs)}</span>
                             </div>
                         </div>
                     </div>
 
-                    {/* Actions — pie fijo en 768px */}
-                    <div className="sticky bottom-0 z-10 bg-white dark:bg-slate-900 -mx-4 sm:-mx-5 px-4 sm:px-5 pt-3 pb-1 border-t border-slate-100 dark:border-slate-800 grid grid-cols-2 gap-3">
-                        <button
-                            type="button"
-                            onClick={handleClear}
-                            className="min-h-[44px] py-3 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 font-bold rounded-xl active:scale-95 transition-all outline-none"
-                        >
-                            Quitar
-                        </button>
+                    {/* Actions */}
+                    <div className="flex gap-2.5 pt-1">
+                        {activeDiscount?.value > 0 && (
+                            <button
+                                type="button"
+                                onClick={handleClear}
+                                className="px-4 py-3 rounded-xl font-bold text-sm bg-red-50 text-red-600 dark:bg-red-950/50 dark:text-red-400 hover:bg-red-100 dark:hover:bg-red-900/50 transition-colors active:scale-95"
+                            >
+                                Quitar
+                            </button>
+                        )}
                         <button
                             type="submit"
-                            disabled={verifyingPin}
-                            className="min-h-[44px] py-3 bg-brand hover:bg-brand-dark text-white font-bold rounded-xl active:scale-95 transition-all outline-none shadow-lg shadow-primary/30 disabled:opacity-60"
+                            disabled={verifyingPin || Boolean(priceError)}
+                            className="flex-1 py-3 bg-brand hover:bg-brand-dark disabled:opacity-50 text-white font-black rounded-xl text-sm shadow-lg shadow-brand/25 transition-all active:scale-95"
                         >
-                            {verifyingPin ? 'Verificando...' : (requiresAdminPin ? 'Autorizar y Aplicar' : 'Aplicar')}
+                            {verifyingPin
+                                ? 'Verificando PIN...'
+                                : requiresAdminPin
+                                    ? 'Autorizar y Aplicar'
+                                    : (entryMode === 'price_override'
+                                        ? (isItemMode ? 'Aplicar Nuevo Precio' : 'Aplicar Nuevo Total')
+                                        : 'Aplicar Descuento')}
                         </button>
                     </div>
                 </form>

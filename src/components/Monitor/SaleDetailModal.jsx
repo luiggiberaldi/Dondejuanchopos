@@ -219,6 +219,11 @@ export default function SaleDetailModal({ sale, onClose, bcvRate, pairedDeviceId
                                 <span>
                                     Motivo: <strong>{sale.discountReasonLabel || sale.discountReason || 'Sin motivo'}</strong>
                                 </span>
+                                {sale.discountAuthMode === 'supervisor_remote' && (
+                                    <span className="px-2 py-0.5 rounded-md bg-emerald-100 dark:bg-emerald-900/50 text-emerald-800 dark:text-emerald-300 font-bold text-[10px]">
+                                        Aprobado remoto: {sale.discountApprovedBy || 'Supervisor'}
+                                    </span>
+                                )}
                                 {sale.discountAuthMode === 'admin_pin' && (
                                     <span className="px-2 py-0.5 rounded-md bg-emerald-100 dark:bg-emerald-900/50 text-emerald-800 dark:text-emerald-300 font-bold text-[10px]">
                                         Autorizado PIN: {sale.discountApprovedBy || 'Admin'}

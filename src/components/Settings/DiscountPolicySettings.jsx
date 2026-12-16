@@ -74,97 +74,29 @@ export default function DiscountPolicySettings({
         <form onSubmit={handleSave} className="space-y-4">
             <div className="flex items-center justify-between gap-3">
                 <div>
-                    <p className="text-sm font-bold text-slate-700 dark:text-slate-200">Permitir descuentos a Cajeros</p>
+                    <p className="text-sm font-bold text-slate-700 dark:text-slate-200">Exigir aprobación del Supervisor en todos los descuentos</p>
                     <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                        Si se desactiva, todo descuento en caja pedirá PIN de Administrador.
+                        El cajero puede aplicar cualquier descuento o cambio de precio sin límite, pero la venta se bloquea al cobrar hasta tu aprobación remota (o PIN de Admin en caja).
                     </p>
                 </div>
                 <Toggle
-                    enabled={draft.enabledForCashier}
-                    onChange={() => updateField('enabledForCashier', !draft.enabledForCashier)}
+                    enabled={draft.requireSupervisorApproval !== false}
+                    onChange={() => updateField('requireSupervisorApproval', !(draft.requireSupervisorApproval !== false))}
                 />
             </div>
-
-            {draft.enabledForCashier && (
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-3 border-t border-slate-100 dark:border-slate-800">
-                    <div className="flex flex-col">
-                        <label className="text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1.5 leading-tight min-h-[28px] flex items-end">
-                            Tope % por venta
-                        </label>
-                        <div className="relative">
-                            <input
-                                type="number"
-                                min="0"
-                                max="100"
-                                step="0.5"
-                                value={draft.maxPercentPerSale}
-                                onChange={e => updateField('maxPercentPerSale', e.target.value)}
-                                className="w-full h-11 pl-3 pr-7 text-sm font-black rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-950 text-slate-800 dark:text-white focus:bg-white dark:focus:bg-slate-900 focus:outline-none focus:ring-2 focus:ring-amber-400"
-                            />
-                            <span className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-xs font-black text-slate-400">%</span>
-                        </div>
-                        <p className="text-[10px] text-slate-400 mt-1 leading-tight">0 = siempre PIN Admin</p>
-                    </div>
-                    <div className="flex flex-col">
-                        <label className="text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1.5 leading-tight min-h-[28px] flex items-end">
-                            Tope $ por venta
-                        </label>
-                        <div className="relative">
-                            <span className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-xs font-black text-slate-400">$</span>
-                            <input
-                                type="number"
-                                min="0"
-                                step="0.10"
-                                value={draft.maxUsdPerSale}
-                                onChange={e => updateField('maxUsdPerSale', e.target.value)}
-                                className="w-full h-11 pl-6 pr-2.5 text-sm font-black rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-950 text-slate-800 dark:text-white focus:bg-white dark:focus:bg-slate-900 focus:outline-none focus:ring-2 focus:ring-amber-400"
-                            />
-                        </div>
-                        <p className="text-[10px] text-slate-400 mt-1 leading-tight">Aplica el menor (% o $)</p>
-                    </div>
-                    <div className="flex flex-col">
-                        <label className="text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1.5 leading-tight min-h-[28px] flex items-end">
-                            Tope $ por turno
-                        </label>
-                        <div className="relative">
-                            <span className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-xs font-black text-slate-400">$</span>
-                            <input
-                                type="number"
-                                min="0"
-                                step="0.50"
-                                value={draft.maxUsdPerShift}
-                                onChange={e => updateField('maxUsdPerShift', e.target.value)}
-                                className="w-full h-11 pl-6 pr-2.5 text-sm font-black rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-950 text-slate-800 dark:text-white focus:bg-white dark:focus:bg-slate-900 focus:outline-none focus:ring-2 focus:ring-amber-400"
-                            />
-                        </div>
-                        <p className="text-[10px] text-slate-400 mt-1 leading-tight">Acumulado del cajero</p>
-                    </div>
-                </div>
-            )}
 
             <div className="space-y-3 pt-3 border-t border-slate-100 dark:border-slate-800">
                 <div className="flex items-center justify-between gap-3">
                     <div className="flex items-start gap-2">
                         <ShieldCheck size={16} className="text-emerald-500 mt-0.5 shrink-0" />
                         <div>
-                            <p className="text-xs font-bold text-slate-700 dark:text-slate-200">Proteger margen de costo</p>
-                            <p className="text-[11px] text-slate-500 dark:text-slate-400">Pedir PIN Admin si el descuento deja la venta bajo costo</p>
+                            <p className="text-xs font-bold text-slate-700 dark:text-slate-200">Advertir margen bajo costo</p>
+                            <p className="text-[11px] text-slate-500 dark:text-slate-400">Avisar si el descuento deja la venta por debajo del costo</p>
                         </div>
                     </div>
                     <Toggle
                         enabled={draft.blockBelowCost}
                         onChange={() => updateField('blockBelowCost', !draft.blockBelowCost)}
-                    />
-                </div>
-
-                <div className="flex items-center justify-between gap-3">
-                    <div>
-                        <p className="text-xs font-bold text-slate-700 dark:text-slate-200">Exigir motivo al cajero</p>
-                        <p className="text-[11px] text-slate-500 dark:text-slate-400">Botones rápidos obligatorios antes de aplicar</p>
-                    </div>
-                    <Toggle
-                        enabled={draft.requireReason}
-                        onChange={() => updateField('requireReason', !draft.requireReason)}
                     />
                 </div>
 

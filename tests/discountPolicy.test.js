@@ -6,6 +6,8 @@ import {
     loadDiscountPolicy,
     saveDiscountPolicyLocal,
     computeShiftDiscountsUsd,
+    computePriceOverrideDiscount,
+    computeCartApprovalHash,
     evaluateDiscountAuthorization,
     buildDiscountAlertMessage,
 } from '../src/utils/discountPolicy';
@@ -48,9 +50,9 @@ describe('discountPolicy', () => {
         expect(computeShiftDiscountsUsd(sales)).toBe(0.75);
     });
 
-    it('allows cashier discount within sale % cap, sale USD cap, shift cap, and above cost', () => {
+    it('allows cashier discount within sale % cap, sale USD cap, shift cap, and above cost when requireSupervisorApproval is false', () => {
         const res = evaluateDiscountAuthorization({
-            policy: { ...DEFAULT_DISCOUNT_POLICY, maxPercentPerSale: 5, maxUsdPerSale: 1, maxUsdPerShift: 5 },
+            policy: { ...DEFAULT_DISCOUNT_POLICY, requireSupervisorApproval: false, maxPercentPerSale: 5, maxUsdPerSale: 1, maxUsdPerShift: 5 },
             userRole: 'CAJERO',
             cart: [{ priceUsd: 10, costUsd: 7, qty: 1 }],
             cartSubtotalUsd: 10,
@@ -65,9 +67,9 @@ describe('discountPolicy', () => {
         expect(res.belowCost).toBe(false);
     });
 
-    it('requires Admin PIN when cashier exceeds maxUsdPerSale', () => {
+    it('requires Admin PIN when cashier exceeds maxUsdPerSale (autonomous mode)', () => {
         const res = evaluateDiscountAuthorization({
-            policy: { ...DEFAULT_DISCOUNT_POLICY, maxPercentPerSale: 10, maxUsdPerSale: 1, maxUsdPerShift: 10 },
+            policy: { ...DEFAULT_DISCOUNT_POLICY, requireSupervisorApproval: false, maxPercentPerSale: 10, maxUsdPerSale: 1, maxUsdPerShift: 10 },
             userRole: 'CAJERO',
             cart: [{ priceUsd: 30, costUsd: 15, qty: 1 }],
             cartSubtotalUsd: 30,
@@ -81,9 +83,9 @@ describe('discountPolicy', () => {
         expect(res.discountAmountUsd).toBe(1.5);
     });
 
-    it('requires Admin PIN when cashier exceeds maxPercentPerSale', () => {
+    it('requires Admin PIN when cashier exceeds maxPercentPerSale (autonomous mode)', () => {
         const res = evaluateDiscountAuthorization({
-            policy: { ...DEFAULT_DISCOUNT_POLICY, maxPercentPerSale: 5, maxUsdPerSale: 5, maxUsdPerShift: 10 },
+            policy: { ...DEFAULT_DISCOUNT_POLICY, requireSupervisorApproval: false, maxPercentPerSale: 5, maxUsdPerSale: 5, maxUsdPerShift: 10 },
             userRole: 'CAJERO',
             cart: [{ priceUsd: 10, costUsd: 5, qty: 1 }],
             cartSubtotalUsd: 10,
@@ -96,9 +98,9 @@ describe('discountPolicy', () => {
         expect(res.exceedsSalePercent).toBe(true);
     });
 
-    it('requires Admin PIN when cashier exceeds accumulated shift cap', () => {
+    it('requires Admin PIN when cashier exceeds accumulated shift cap (autonomous mode)', () => {
         const res = evaluateDiscountAuthorization({
-            policy: { ...DEFAULT_DISCOUNT_POLICY, maxPercentPerSale: 10, maxUsdPerSale: 2, maxUsdPerShift: 3 },
+            policy: { ...DEFAULT_DISCOUNT_POLICY, requireSupervisorApproval: false, maxPercentPerSale: 10, maxUsdPerSale: 2, maxUsdPerShift: 3 },
             userRole: 'CAJERO',
             cart: [{ priceUsd: 20, costUsd: 10, qty: 1 }],
             cartSubtotalUsd: 20,
@@ -112,9 +114,9 @@ describe('discountPolicy', () => {
         expect(res.remainingShiftUsd).toBe(0.5);
     });
 
-    it('requires Admin PIN when discount drops below cost and blockBelowCost is true', () => {
+    it('requires Admin PIN when discount drops below cost and blockBelowCost is true (autonomous mode)', () => {
         const res = evaluateDiscountAuthorization({
-            policy: { ...DEFAULT_DISCOUNT_POLICY, maxPercentPerSale: 20, maxUsdPerSale: 5, blockBelowCost: true },
+            policy: { ...DEFAULT_DISCOUNT_POLICY, requireSupervisorApproval: false, maxPercentPerSale: 20, maxUsdPerSale: 5, blockBelowCost: true },
             userRole: 'CAJERO',
             cart: [{ priceUsd: 10, costUsd: 9.5, qty: 1 }],
             cartSubtotalUsd: 10,
@@ -193,9 +195,9 @@ describe('discountPolicy', () => {
         expect(fullDisc.totalBs).toBe(0);
     });
 
-    it('enforces combined sale cap across item discounts + new discount', () => {
+    it('enforces combined sale cap across item discounts + new discount (autonomous mode)', () => {
         const res = evaluateDiscountAuthorization({
-            policy: { ...DEFAULT_DISCOUNT_POLICY, maxPercentPerSale: 20, maxUsdPerSale: 1.0, maxUsdPerShift: 5 },
+            policy: { ...DEFAULT_DISCOUNT_POLICY, requireSupervisorApproval: false, maxPercentPerSale: 20, maxUsdPerSale: 1.0, maxUsdPerShift: 5 },
             userRole: 'CAJERO',
             cart: [{ priceUsd: 5, costUsd: 2, qty: 1 }],
             cartSubtotalUsd: 10,
@@ -228,5 +230,72 @@ describe('discountPolicy', () => {
         expect(totals.discountAmountUsd).toBe(5);
         expect(totals.totalUsd).toBe(20);
         expect(totals.totalBs).toBe(18791.2);
+    });
+
+    it('stages unlimited cashier discount for Supervisor approval at checkout by default', () => {
+        const res = evaluateDiscountAuthorization({
+            policy: DEFAULT_DISCOUNT_POLICY,
+            userRole: 'CAJERO',
+            cart: [{ priceUsd: 25, costUsd: 18, qty: 1 }],
+            cartSubtotalUsd: 25,
+            discountType: 'fixed',
+            discountValue: 10,
+            shiftUsedUsd: 50,
+        });
+        expect(res.allowed).toBe(true);
+        expect(res.requiresAdminPin).toBe(false);
+        expect(res.requiresSupervisorApproval).toBe(true);
+        expect(res.discountAmountUsd).toBe(10);
+        expect(res.newTotalUsd).toBe(15);
+    });
+
+    it('computes price override discount proportionally on dual-price items in USD and Bs, and blocks price increases', () => {
+        // Doble precio: $25 / Bs 28.000 → nuevo precio $20 (-20% → Bs 22.400)
+        const usdOverride = computePriceOverrideDiscount({
+            baseUsd: 25,
+            baseBs: 28000,
+            currency: 'usd',
+            newPrice: 20,
+        });
+        expect(usdOverride.valid).toBe(true);
+        expect(usdOverride.type).toBe('fixed');
+        expect(usdOverride.value).toBe(5);
+        expect(usdOverride.finalUsd).toBe(20);
+        expect(usdOverride.finalBs).toBe(22400);
+
+        // Nuevo precio en Bs: Bs 25.000 (descuento Bs 3.000)
+        const bsOverride = computePriceOverrideDiscount({
+            baseUsd: 25,
+            baseBs: 28000,
+            currency: 'bs',
+            newPrice: 25000,
+        });
+        expect(bsOverride.valid).toBe(true);
+        expect(bsOverride.type).toBe('fixed_bs');
+        expect(bsOverride.value).toBe(3000);
+        expect(bsOverride.finalBs).toBe(25000);
+        expect(bsOverride.finalUsd).toBe(22.32);
+
+        // Bloquea intento de subir precio
+        const increaseAttempt = computePriceOverrideDiscount({
+            baseUsd: 25,
+            baseBs: 28000,
+            currency: 'usd',
+            newPrice: 30,
+        });
+        expect(increaseAttempt.valid).toBe(false);
+        expect(increaseAttempt.error).toContain('menor');
+    });
+
+    it('generates deterministic cart approval hash that changes when cart or discount mutates', () => {
+        const cart1 = [{ id: 'p1', qty: 1, priceUsd: 25, discount: { type: 'fixed', value: 5 } }];
+        const totals1 = { subtotalUsd: 25, subtotalBs: 23489, discountAmountUsd: 5, discountAmountBs: 4697.8, totalUsd: 20, totalBs: 18791.2 };
+        const h1 = computeCartApprovalHash(cart1, null, totals1);
+        const h1Repeat = computeCartApprovalHash(cart1, null, totals1);
+        expect(h1).toBe(h1Repeat);
+
+        const cart2 = [{ id: 'p1', qty: 1, priceUsd: 25, discount: { type: 'fixed', value: 8 } }];
+        const h2 = computeCartApprovalHash(cart2, null, { ...totals1, discountAmountUsd: 8, totalUsd: 17 });
+        expect(h2).not.toBe(h1);
     });
 });

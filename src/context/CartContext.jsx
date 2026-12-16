@@ -15,7 +15,17 @@ export function CartProvider({ children }) {
     const [pendingNavigate, setPendingNavigate] = useState(null);
 
     // Estado del descuento global
-    const [discount, setDiscount] = useState({ type: 'percentage', value: 0 });
+    const [discount, setDiscount] = useState({ type: 'fixed', value: 0 });
+
+    // Regla de seguridad: si la cesta queda vacía (tras cobrar, vaciar o quitar el último artículo),
+    // limpiar automáticamente cualquier descuento global para que nunca se arrastre a la siguiente venta.
+    useEffect(() => {
+        if (cart.length === 0) {
+            setDiscount(prev => (prev && (Number(prev.value) > 0 || prev.reason || prev.approvedBy))
+                ? { type: 'fixed', value: 0 }
+                : prev);
+        }
+    }, [cart.length]);
 
     /**
      * Carga un carrito reciclado desde cualquier parte de la app.
@@ -54,12 +64,13 @@ export function CartProvider({ children }) {
             boxUnits: item.boxUnits || null,
             halfBoxUnits: item.halfBoxUnits || null,
         })));
+        setDiscount({ type: 'fixed', value: 0 });
         setPendingNavigate(navigateTo);
     }, []);
 
     const clearCart = useCallback(() => {
         setCart([]);
-        setDiscount({ type: 'percentage', value: 0 });
+        setDiscount({ type: 'fixed', value: 0 });
     }, []);
 
     // HOOK-005: Memoizar el value para que los consumidores no se re-rendericen

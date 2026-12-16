@@ -19,11 +19,7 @@ function createMockSupabase({ pairings = [], commands = [] } = {}) {
                 return {
                     select: () => ({
                         eq: () => ({
-                            is: () => ({
-                                order: () => ({
-                                    limit: async () => ({ data: pairings, error: null }),
-                                }),
-                            }),
+                            limit: async () => ({ data: pairings, error: null }),
                         }),
                     }),
                 };

@@ -220,8 +220,14 @@ export function useSupervisorCommandQueue({
                 .limit(150);
 
             if (error) throw error;
-            // Excluir reservas internas de correlativo (sale_number_claim): no son órdenes del supervisor.
-            const all = (Array.isArray(data) ? data : []).filter(c => c?.payload?.action !== 'sale_number_claim');
+            // Excluir mensajes internos de protocolo (correlativos y aprobaciones en vivo): no son órdenes del historial de cambios.
+            const INTERNAL_PROTOCOL_ACTIONS = new Set([
+                'sale_number_claim',
+                'discount_policy_sync',
+                'discount_approval_request',
+                'discount_approval_decision',
+            ]);
+            const all = (Array.isArray(data) ? data : []).filter(c => !INTERNAL_PROTOCOL_ACTIONS.has(c?.payload?.action));
             setAllCloudCmds(all);
             setCloudPendingCmds(all.filter(c => c.status === 'pending'));
         } catch (err) {

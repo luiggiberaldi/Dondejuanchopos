@@ -472,10 +472,10 @@ const CartPanel = React.memo(function CartPanel({
                                                     <Tag size={12} strokeWidth={2.5} />
                                                     <span>
                                                         {hasItemDisc
-                                                            ? (item.discount?.type === 'percentage'
-                                                                ? `-${item.discount.value}%`
+                                                            ? (item.discount?.type === 'fixed_bs'
+                                                                ? `-${formatBs(ld?.itemDiscBs || 0)} Bs`
                                                                 : `-$${(ld?.itemDiscUsd || 0).toFixed(2)}`)
-                                                            : 'Desc.'}
+                                                            : 'Precio'}
                                                     </span>
                                                 </button>
                                             )}

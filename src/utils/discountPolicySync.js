@@ -9,16 +9,26 @@ export const DISCOUNT_POLICY_UPDATE_ACTION = 'update_discount_policy';
 export const DISCOUNT_POLICY_SYNC_ACTION = 'discount_policy_sync';
 
 async function resolvePairedMonitorId(primaryDeviceId, client = supabase) {
+    if (!primaryDeviceId || !client) return null;
+    const cacheKey = `dj_cached_monitor_id_${primaryDeviceId}`;
+    try {
+        const cached = localStorage.getItem(cacheKey);
+        if (cached) return cached;
+    } catch {
+        // ignore
+    }
     try {
         const { data, error } = await client
             .from('device_pairings')
             .select('monitor_device_id')
             .eq('primary_device_id', primaryDeviceId)
-            .is('revoked_at', null)
-            .order('created_at', { ascending: false })
             .limit(1);
         if (error || !Array.isArray(data) || data.length === 0) return null;
-        return data[0]?.monitor_device_id || null;
+        const monitorId = data[0]?.monitor_device_id || null;
+        if (monitorId) {
+            try { localStorage.setItem(cacheKey, monitorId); } catch { /* ignore */ }
+        }
+        return monitorId;
     } catch {
         return null;
     }

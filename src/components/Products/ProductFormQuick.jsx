@@ -4,6 +4,7 @@ import CustomSelect from '../CustomSelect';
 import PricingModeSelector from './PricingModeSelector';
 import PricePreviewLine from './PricePreviewLine';
 import { calcUsdFromBs } from '../../utils/calculatorUtils';
+import { mulR } from '../../utils/dinero';
 
 export default function ProductFormQuick({
     image, setImage,
@@ -62,7 +63,17 @@ export default function ProductFormQuick({
     const [showSummary, setShowSummary] = useState(false);
     const [isPriceUsdFocused, setIsPriceUsdFocused] = useState(false);
     const [tempBsInput, setTempBsInput] = useState('');
-    const [showBsCalc, setShowBsCalc] = useState(false); // D8: calculadora Bs→USD colapsada
+    const [isUnitBsFocused, setIsUnitBsFocused] = useState(false);
+    const [tempBoxBsInput, setTempBoxBsInput] = useState('');
+    const [isBoxBsFocused, setIsBoxBsFocused] = useState(false);
+    const [tempHalfBoxBsInput, setTempHalfBoxBsInput] = useState('');
+    const [isHalfBoxBsFocused, setIsHalfBoxBsFocused] = useState(false);
+
+    const formatCalculatedBs = (usdVal) => {
+        const parsed = parseFloat(usdVal);
+        if (!Number.isFinite(parsed) || parsed <= 0 || !(effectiveRate > 0)) return '';
+        return String(mulR(parsed, effectiveRate));
+    };
 
     // Estado local para el stock por cajas
     const [localBoxes, setLocalBoxes] = useState('');
@@ -447,18 +458,8 @@ export default function ProductFormQuick({
 
                         {(pricingMode === 'tasa_dia' || pricingMode === 'bcv') && (
                             <div>
-                                <label className="text-[10px] font-bold text-slate-400 ml-1 mb-1 flex items-center justify-between">
-                                    <span className="flex items-center gap-1"><DollarSign size={11} className="text-emerald-500" /> PRECIO USD ($)</span>
-                                    {pricingMode === 'tasa_dia' && (
-                                        <button
-                                            type="button"
-                                            onClick={() => setShowBsCalc(v => !v)}
-                                            className="flex items-center gap-0.5 text-[8px] font-black text-purple-500 hover:text-purple-600 uppercase cursor-pointer"
-                                            title="Escribir el monto en Bs y calcular el USD"
-                                        >
-                                            <ArrowLeftRight size={9} /> {showBsCalc ? 'Ocultar' : 'Tengo el precio en Bs'}
-                                        </button>
-                                    )}
+                                <label className="text-[10px] font-bold text-slate-400 ml-1 mb-1 flex items-center gap-1">
+                                    <DollarSign size={11} className="text-emerald-500" /> PRECIO USD ($)
                                 </label>
                                 <input
                                     type="number"
@@ -467,8 +468,9 @@ export default function ProductFormQuick({
                                     onFocus={() => setIsPriceUsdFocused(true)}
                                     onBlur={() => setIsPriceUsdFocused(false)}
                                     onChange={e => {
-                                        setTempBsInput('');
-                                        handleUnitPriceUsdChange(e.target.value);
+                                        const val = e.target.value;
+                                        setTempBsInput(formatCalculatedBs(val));
+                                        handleUnitPriceUsdChange(val);
                                     }}
                                     placeholder="25.00"
                                     className="w-full bg-white dark:bg-slate-900 p-2.5 rounded-xl font-black text-xs text-[#193275] dark:text-brand outline-none border border-slate-200 dark:border-slate-850"
@@ -476,15 +478,20 @@ export default function ProductFormQuick({
                             </div>
                         )}
 
-                        {pricingMode === 'tasa_dia' && showBsCalc && (
+                        {pricingMode === 'tasa_dia' && (
                             <div>
-                                <label className="text-[10px] font-bold text-purple-600 dark:text-purple-400 ml-1 mb-1 block">
-                                    INGRESAR EN BS (CALCULA USD)
+                                <label className="text-[10px] font-bold text-purple-600 dark:text-purple-400 ml-1 mb-1 flex items-center gap-1">
+                                    <ArrowLeftRight size={11} className="text-purple-500" /> PRECIO BS (TASA DEL DÍA)
                                 </label>
                                 <input
                                     type="number"
                                     inputMode="decimal"
-                                    value={tempBsInput}
+                                    value={isUnitBsFocused ? tempBsInput : formatCalculatedBs(priceUsd)}
+                                    onFocus={() => {
+                                        setTempBsInput(formatCalculatedBs(priceUsd));
+                                        setIsUnitBsFocused(true);
+                                    }}
+                                    onBlur={() => setIsUnitBsFocused(false)}
                                     onChange={e => {
                                         const val = e.target.value;
                                         setTempBsInput(val);
@@ -497,7 +504,7 @@ export default function ProductFormQuick({
                                     placeholder="Ej: 650"
                                     className="w-full bg-purple-50/40 dark:bg-purple-950/20 p-2.5 rounded-xl font-black text-xs text-purple-700 dark:text-purple-300 outline-none border border-purple-200 dark:border-purple-800"
                                 />
-                                <span className="text-[8px] text-purple-500 font-medium block mt-0.5 ml-1">Escribe en Bs y calcula USD automático</span>
+                                <span className="text-[8px] text-purple-500 font-medium block mt-0.5 ml-1">Calcula $ ↔ Bs a tasa {effectiveRate > 0 ? effectiveRate.toFixed(2) : '—'}</span>
                             </div>
                         )}
 
@@ -670,7 +677,56 @@ export default function ProductFormQuick({
                                     </div>
                                 </div>
 
-                                {(effBoxMode === 'tasa_dia' || effBoxMode === 'bcv') && (
+                                {effBoxMode === 'tasa_dia' && (
+                                    <>
+                                        <div>
+                                            <label className="text-[10px] font-bold text-slate-400 ml-1 mb-1 flex items-center gap-1">
+                                                <DollarSign size={11} className="text-emerald-500" /> PRECIO CAJA USD ($)
+                                            </label>
+                                            <input
+                                                type="number"
+                                                inputMode="decimal"
+                                                value={boxPriceUsd}
+                                                onChange={e => {
+                                                    const val = e.target.value;
+                                                    setTempBoxBsInput(formatCalculatedBs(val));
+                                                    handleBoxPriceUsdChange(val);
+                                                }}
+                                                placeholder="28.00"
+                                                className="w-full bg-white dark:bg-slate-900 p-2.5 rounded-xl font-black text-xs text-[#193275] dark:text-brand outline-none border border-slate-200 dark:border-slate-850"
+                                            />
+                                        </div>
+                                        <div>
+                                            <label className="text-[10px] font-bold text-purple-600 dark:text-purple-400 ml-1 mb-1 flex items-center gap-1">
+                                                <ArrowLeftRight size={11} className="text-purple-500" /> PRECIO CAJA BS (TASA DEL DÍA)
+                                            </label>
+                                            <input
+                                                type="number"
+                                                inputMode="decimal"
+                                                value={isBoxBsFocused ? tempBoxBsInput : formatCalculatedBs(boxPriceUsd)}
+                                                onFocus={() => {
+                                                    setTempBoxBsInput(formatCalculatedBs(boxPriceUsd));
+                                                    setIsBoxBsFocused(true);
+                                                }}
+                                                onBlur={() => setIsBoxBsFocused(false)}
+                                                onChange={e => {
+                                                    const val = e.target.value;
+                                                    setTempBoxBsInput(val);
+                                                    if (val !== '' && effectiveRate > 0) {
+                                                        handleBoxPriceUsdChange(calcUsdFromBs(val, effectiveRate));
+                                                    } else if (val === '') {
+                                                        handleBoxPriceUsdChange('');
+                                                    }
+                                                }}
+                                                placeholder="Ej: 28380"
+                                                className="w-full bg-purple-50/40 dark:bg-purple-950/20 p-2.5 rounded-xl font-black text-xs text-purple-700 dark:text-purple-300 outline-none border border-purple-200 dark:border-purple-800"
+                                            />
+                                            <span className="text-[8px] text-purple-500 font-medium block mt-0.5 ml-1">Calcula $ ↔ Bs a tasa {effectiveRate > 0 ? effectiveRate.toFixed(2) : '—'}</span>
+                                        </div>
+                                    </>
+                                )}
+
+                                {effBoxMode === 'bcv' && (
                                     <div className="sm:col-span-2">
                                         <label className="text-[10px] font-bold text-slate-400 ml-1 mb-1 flex items-center gap-1">
                                             <DollarSign size={11} className="text-emerald-500" /> PRECIO CAJA USD ($)
@@ -861,7 +917,56 @@ export default function ProductFormQuick({
                                     </div>
                                 </div>
 
-                                {(effHalfBoxMode === 'tasa_dia' || effHalfBoxMode === 'bcv') && (
+                                {effHalfBoxMode === 'tasa_dia' && (
+                                    <>
+                                        <div>
+                                            <label className="text-[10px] font-bold text-slate-400 ml-1 mb-1 flex items-center gap-1">
+                                                <DollarSign size={11} className="text-emerald-500" /> PRECIO ½ CAJA USD ($)
+                                            </label>
+                                            <input
+                                                type="number"
+                                                inputMode="decimal"
+                                                value={halfBoxPriceUsd}
+                                                onChange={e => {
+                                                    const val = e.target.value;
+                                                    setTempHalfBoxBsInput(formatCalculatedBs(val));
+                                                    handleHalfBoxPriceUsdChange(val);
+                                                }}
+                                                placeholder="14.00"
+                                                className="w-full bg-white dark:bg-slate-900 p-2.5 rounded-xl font-black text-xs text-[#193275] dark:text-brand outline-none border border-slate-200 dark:border-slate-850"
+                                            />
+                                        </div>
+                                        <div>
+                                            <label className="text-[10px] font-bold text-purple-600 dark:text-purple-400 ml-1 mb-1 flex items-center gap-1">
+                                                <ArrowLeftRight size={11} className="text-purple-500" /> PRECIO ½ CAJA BS (TASA DEL DÍA)
+                                            </label>
+                                            <input
+                                                type="number"
+                                                inputMode="decimal"
+                                                value={isHalfBoxBsFocused ? tempHalfBoxBsInput : formatCalculatedBs(halfBoxPriceUsd)}
+                                                onFocus={() => {
+                                                    setTempHalfBoxBsInput(formatCalculatedBs(halfBoxPriceUsd));
+                                                    setIsHalfBoxBsFocused(true);
+                                                }}
+                                                onBlur={() => setIsHalfBoxBsFocused(false)}
+                                                onChange={e => {
+                                                    const val = e.target.value;
+                                                    setTempHalfBoxBsInput(val);
+                                                    if (val !== '' && effectiveRate > 0) {
+                                                        handleHalfBoxPriceUsdChange(calcUsdFromBs(val, effectiveRate));
+                                                    } else if (val === '') {
+                                                        handleHalfBoxPriceUsdChange('');
+                                                    }
+                                                }}
+                                                placeholder="Ej: 14190"
+                                                className="w-full bg-purple-50/40 dark:bg-purple-950/20 p-2.5 rounded-xl font-black text-xs text-purple-700 dark:text-purple-300 outline-none border border-purple-200 dark:border-purple-800"
+                                            />
+                                            <span className="text-[8px] text-purple-500 font-medium block mt-0.5 ml-1">Calcula $ ↔ Bs a tasa {effectiveRate > 0 ? effectiveRate.toFixed(2) : '—'}</span>
+                                        </div>
+                                    </>
+                                )}
+
+                                {effHalfBoxMode === 'bcv' && (
                                     <div className="sm:col-span-2">
                                         <label className="text-[10px] font-bold text-slate-400 ml-1 mb-1 flex items-center gap-1">
                                             <DollarSign size={11} className="text-emerald-500" /> PRECIO ½ CAJA USD ($)

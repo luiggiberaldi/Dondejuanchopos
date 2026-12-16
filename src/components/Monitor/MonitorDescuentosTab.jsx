@@ -1,10 +1,11 @@
 import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import {
-    Percent, CheckCircle2, Eye, SlidersHorizontal, ChevronDown, ChevronUp,
+    CheckCircle2, XCircle, Eye, SlidersHorizontal, ChevronDown, ChevronUp,
     ShieldCheck, ShieldAlert, Clock, RefreshCw, Tag, CheckCheck,
 } from 'lucide-react';
 import { round2, sumR, mulR, divR } from '../../utils/dinero';
 import { formatBs } from '../../utils/calculatorUtils';
+import { getOpenShiftMovements } from '../../utils/shiftScope';
 import {
     DEFAULT_DISCOUNT_POLICY,
     getDiscountReasonLabel,
@@ -13,6 +14,7 @@ import {
     enqueueDiscountPolicyFromMonitor,
     fetchLatestDiscountPolicy,
 } from '../../utils/discountPolicySync';
+import { fetchRecentDiscountApprovals } from '../../utils/discountApprovalService';
 import DiscountPolicySettings from '../Settings/DiscountPolicySettings';
 
 const REVIEWED_STORAGE_KEY = 'dj_monitor_reviewed_discounts_v1';
@@ -45,12 +47,13 @@ export default function MonitorDescuentosTab({
     showToast,
     triggerHaptic,
 }) {
-    const [scope, setScope] = useState('turno'); // 'turno' | 'historial' | 'pendientes'
+    const [scope, setScope] = useState('turno'); // 'turno' | 'decisiones' | 'pendientes' | 'historial'
     const [showConfig, setShowConfig] = useState(false);
     const [policy, setPolicy] = useState(DEFAULT_DISCOUNT_POLICY);
     const [policyPending, setPolicyPending] = useState(false);
     const [loadingPolicy, setLoadingPolicy] = useState(false);
     const [reviewedIds, setReviewedIds] = useState(() => loadReviewedIds());
+    const [approvalLog, setApprovalLog] = useState([]);
 
     const refreshPolicy = useCallback(async () => {
         if (!pairedDeviceId) return;
@@ -64,9 +67,30 @@ export default function MonitorDescuentosTab({
         }
     }, [pairedDeviceId]);
 
+    const loadApprovalLog = useCallback(async () => {
+        if (!pairedDeviceId) return;
+        const list = await fetchRecentDiscountApprovals({ primaryDeviceId: pairedDeviceId });
+        setApprovalLog(list);
+    }, [pairedDeviceId]);
+
     useEffect(() => {
         refreshPolicy();
-    }, [refreshPolicy]);
+        loadApprovalLog();
+    }, [refreshPolicy, loadApprovalLog]);
+
+    // Actualización optimista en 0ms al aprobar o rechazar desde el modal (0 egress extra)
+    useEffect(() => {
+        const onDecisionSubmitted = (e) => {
+            const entry = e?.detail;
+            if (!entry?.requestId) return;
+            setApprovalLog(prev => {
+                const rest = prev.filter(item => item.requestId !== entry.requestId);
+                return [entry, ...rest];
+            });
+        };
+        window.addEventListener('dj_discount_decision_submitted', onDecisionSubmitted);
+        return () => window.removeEventListener('dj_discount_decision_submitted', onDecisionSubmitted);
+    }, []);
 
     const handleSaveMonitorPolicy = async (nextPolicy) => {
         const monId = monitorDeviceId || localStorage.getItem('dj_device_id') || '';
@@ -97,26 +121,73 @@ export default function MonitorDescuentosTab({
         triggerHaptic?.();
     };
 
-    // Todas las ventas reales con descuento > 0 (excluyendo anuladas y cierres)
+    const isSaleReviewed = useCallback((sale) => {
+        if (!sale) return true;
+        if (reviewedIds.has(sale.id)) return true;
+        // Lo que ya fue aprobado por Supervisor o Admin no requiere doble revisión manual
+        return (
+            sale.discountAuthMode === 'supervisor_remote' ||
+            sale.discountAuthMode === 'admin_pin' ||
+            sale.discountAuthMode === 'admin_direct'
+        );
+    }, [reviewedIds]);
+
+    // Todas las ventas reales con descuento > 0 (en USD o Bs, excluyendo anuladas y cierres)
     const allDiscountedSales = useMemo(() => {
         return (sales || [])
             .filter(s => {
                 if (!s) return false;
                 if (s.tipo === 'REGISTRO_CIERRE' || s.tipo === 'GASTO_INTERNO' || s.tipo === 'COBRO_DEUDA' || s.tipo === 'APERTURA_CAJA') return false;
                 if (s.status === 'ANULADA' || s.anulada === true) return false;
-                return Number(s.discountAmountUsd || 0) > 0;
+                return Number(s.discountAmountUsd || 0) > 0 || Number(s.discountAmountBs || 0) > 0;
             })
             .sort((a, b) => new Date(b.timestamp || 0) - new Date(a.timestamp || 0));
     }, [sales]);
 
-    const activeShiftDiscounted = useMemo(
-        () => allDiscountedSales.filter(s => !s.cajaCerrada && !s.cierreId),
-        [allDiscountedSales]
+    // Usar el alcance oficial de turno abierto (coincide 100% con Caja → Turno Activo)
+    const activeShiftDiscounted = useMemo(() => {
+        const { movements } = getOpenShiftMovements(sales || []);
+        const openIds = new Set(movements.map(m => m?.id).filter(Boolean));
+        if (openIds.size === 0) {
+            return allDiscountedSales.filter(s => !s.cajaCerrada && !s.cierreId);
+        }
+        return allDiscountedSales.filter(s => openIds.has(s.id));
+    }, [sales, allDiscountedSales]);
+
+    // Decisiones aprobadas, rechazadas y canceladas recientes
+    const recentDecisions = useMemo(
+        () => approvalLog.filter(item =>
+            item.decisionStatus === 'approved' ||
+            item.decisionStatus === 'rejected' ||
+            item.decisionStatus === 'cancelled'
+        ),
+        [approvalLog]
     );
 
+    // Solo mostrar "Esperando cobro en caja" si fue aprobada hace ≤ 5 min (no cancelada ni vencida)
+    // y todavía no aparece cobrada en activeShiftDiscounted.
+    const pendingCheckoutApprovals = useMemo(() => {
+        const now = Date.now();
+        const FIVE_MIN_MS = 5 * 60 * 1000;
+        return recentDecisions.filter(dec => {
+            if (dec.decisionStatus !== 'approved') return false;
+            // Si fue recién aprobada en esta sesión (evento optimista) o hace <= 5 min
+            const decidedAtMs = dec.decidedAt ? new Date(dec.decidedAt).getTime() : 0;
+            if (decidedAtMs > 0 && Math.abs(now - decidedAtMs) > FIVE_MIN_MS) return false;
+
+            const decTotal = round2(Number(dec.totalUsd || 0));
+            const decDisc = round2(Number(dec.discountUsd || 0));
+            const alreadyBilled = activeShiftDiscounted.some(s =>
+                Math.abs(round2(Number(s.totalUsd || 0)) - decTotal) <= 0.02 &&
+                Math.abs(round2(Number(s.discountAmountUsd || 0)) - decDisc) <= 0.02
+            );
+            return !alreadyBilled;
+        });
+    }, [recentDecisions, activeShiftDiscounted]);
+
     const unreviewedActive = useMemo(
-        () => activeShiftDiscounted.filter(s => !reviewedIds.has(s.id)),
-        [activeShiftDiscounted, reviewedIds]
+        () => activeShiftDiscounted.filter(s => !isSaleReviewed(s)),
+        [activeShiftDiscounted, isSaleReviewed]
     );
 
     const markAllShiftReviewed = () => {
@@ -132,26 +203,28 @@ export default function MonitorDescuentosTab({
 
     const visibleSales = useMemo(() => {
         if (scope === 'turno') return activeShiftDiscounted;
-        if (scope === 'pendientes') return allDiscountedSales.filter(s => !reviewedIds.has(s.id));
-        return allDiscountedSales.slice(0, 100);
-    }, [scope, activeShiftDiscounted, allDiscountedSales, reviewedIds]);
+        if (scope === 'pendientes') return allDiscountedSales.filter(s => !isSaleReviewed(s));
+        if (scope === 'historial') return allDiscountedSales.slice(0, 100);
+        return [];
+    }, [scope, activeShiftDiscounted, allDiscountedSales, isSaleReviewed]);
 
-    // KPIs del turno activo
+    // KPIs del turno activo (Bs exacto sumando discountAmountBs de cada venta)
     const shiftTotalDiscountUsd = useMemo(
         () => sumR(activeShiftDiscounted.map(s => Number(s.discountAmountUsd || 0))),
         [activeShiftDiscounted]
     );
     const shiftTotalDiscountBs = useMemo(
-        () => mulR(shiftTotalDiscountUsd, effectiveRate || 1),
-        [shiftTotalDiscountUsd, effectiveRate]
+        () => sumR(activeShiftDiscounted.map(s => {
+            const exactBs = Number(s.discountAmountBs || 0);
+            if (exactBs > 0) return exactBs;
+            return mulR(Number(s.discountAmountUsd || 0), Number(s.rate || effectiveRate || 1));
+        })),
+        [activeShiftDiscounted, effectiveRate]
     );
     const shiftGrossSalesUsd = round2(Number(activeShiftMetrics?.totalUsd || 0));
     const shiftGrossBaseUsd = sumR(shiftGrossSalesUsd, shiftTotalDiscountUsd);
     const shiftDiscountPct = shiftGrossBaseUsd > 0
         ? round2(mulR(divR(shiftTotalDiscountUsd, shiftGrossBaseUsd), 100))
-        : 0;
-    const capPct = policy.maxUsdPerShift > 0
-        ? Math.min(100, round2(mulR(divR(shiftTotalDiscountUsd, policy.maxUsdPerShift), 100)))
         : 0;
 
     return (
@@ -201,18 +274,15 @@ export default function MonitorDescuentosTab({
 
                 <div className="bg-white dark:bg-slate-900 rounded-2xl p-4 border border-slate-200/70 dark:border-slate-800 shadow-xs">
                     <div className="flex items-center justify-between">
-                        <span className="text-[10px] font-black uppercase tracking-wider text-slate-400">Tope Turno Cajero</span>
-                        <span className="text-[10px] font-black text-amber-600 dark:text-amber-400">{capPct}%</span>
+                        <span className="text-[10px] font-black uppercase tracking-wider text-slate-400">Control en Caja</span>
+                        <ShieldCheck size={14} className={policy.requireSupervisorApproval !== false ? 'text-emerald-500' : 'text-amber-500'} />
                     </div>
-                    <div className="mt-1 text-sm font-black text-slate-800 dark:text-white font-outfit">
-                        ${shiftTotalDiscountUsd.toFixed(2)} / ${Number(policy.maxUsdPerShift || 0).toFixed(2)}
+                    <div className={`mt-1 text-sm font-black font-outfit ${policy.requireSupervisorApproval !== false ? 'text-emerald-600 dark:text-emerald-400' : 'text-amber-600 dark:text-amber-400'}`}>
+                        {policy.requireSupervisorApproval !== false ? 'Aprobación obligatoria' : 'Sin aprobación previa'}
                     </div>
-                    <div className="w-full h-1.5 bg-slate-100 dark:bg-slate-800 rounded-full overflow-hidden mt-2">
-                        <div
-                            className={`h-full rounded-full transition-all ${capPct >= 90 ? 'bg-rose-500' : 'bg-amber-500'}`}
-                            style={{ width: `${capPct}%` }}
-                        />
-                    </div>
+                    <span className="text-[11px] font-semibold text-slate-400 block mt-0.5">
+                        {policy.requireSupervisorApproval !== false ? 'Remoto o PIN Admin al cobrar' : 'Con motivo y alerta al teléfono'}
+                    </span>
                 </div>
             </div>
 
@@ -229,12 +299,12 @@ export default function MonitorDescuentosTab({
                         </div>
                         <div className="min-w-0">
                             <p className="text-xs sm:text-sm font-black text-slate-800 dark:text-white truncate">
-                                Configurar Reglas y Topes de Descuento
+                                Configurar Reglas de Descuento
                             </p>
                             <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 truncate">
-                                {policy.enabledForCashier
-                                    ? `Cajero: máx ${policy.maxPercentPerSale}% / $${Number(policy.maxUsdPerSale).toFixed(2)} venta · $${Number(policy.maxUsdPerShift).toFixed(2)} turno`
-                                    : 'Descuentos autónomos desactivados (todo con PIN Admin)'}
+                                {policy.requireSupervisorApproval !== false
+                                    ? 'Aprobación obligatoria del Supervisor (remoto o PIN Admin)'
+                                    : 'Descuento libre con motivo y alerta al Supervisor'}
                                 {policyPending ? ' · Pendiente en caja' : ''}
                             </p>
                         </div>
@@ -261,10 +331,11 @@ export default function MonitorDescuentosTab({
 
             {/* Filtros y acción masiva */}
             <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-1.5">
+                <div className="flex items-center gap-1.5 flex-wrap">
                     {[
-                        { id: 'turno', label: `Turno Activo (${activeShiftDiscounted.length})` },
-                        { id: 'pendientes', label: `Sin Revisar (${allDiscountedSales.filter(s => !reviewedIds.has(s.id)).length})` },
+                        { id: 'turno', label: `Turno Activo (${activeShiftDiscounted.length + pendingCheckoutApprovals.length})` },
+                        { id: 'decisiones', label: `Aprob. / Rechazos (${recentDecisions.length})` },
+                        { id: 'pendientes', label: `Sin Revisar (${allDiscountedSales.filter(s => !isSaleReviewed(s)).length})` },
                         { id: 'historial', label: `Historial (${allDiscountedSales.length})` },
                     ].map(opt => (
                         <button
@@ -291,11 +362,134 @@ export default function MonitorDescuentosTab({
                 )}
             </div>
 
-            {/* Lista de descuentos otorgados */}
-            {visibleSales.length === 0 ? (
+            {/* Aprobaciones recién autorizadas esperando que caja finalice el cobro (en Turno Activo) */}
+            {scope === 'turno' && pendingCheckoutApprovals.length > 0 && (
+                <div className="space-y-2">
+                    {pendingCheckoutApprovals.map(dec => (
+                        <div
+                            key={dec.requestId}
+                            className="bg-emerald-50/80 dark:bg-emerald-950/30 rounded-2xl p-3.5 border border-emerald-200 dark:border-emerald-800/60 space-y-1.5"
+                        >
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                                <div className="flex items-center gap-1.5 flex-wrap">
+                                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[10px] font-black bg-emerald-600 text-white">
+                                        <CheckCircle2 size={11} /> Aprobada · Esperando cobro en caja
+                                    </span>
+                                    <span className="px-2 py-0.5 rounded-lg text-[10px] font-bold bg-white/80 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
+                                        {dec.cashierName || 'Cajero'}
+                                    </span>
+                                </div>
+                                <span className="text-xs font-black text-red-600 dark:text-red-400">
+                                    -${Number(dec.discountUsd || 0).toFixed(2)} / -{formatBs(dec.discountBs || 0)} Bs
+                                </span>
+                            </div>
+                            {Array.isArray(dec.items) && dec.items.length > 0 && (
+                                <div className="flex flex-wrap gap-1.5">
+                                    {dec.items.map((it, idx) => (
+                                        <span key={idx} className="text-[11px] font-bold px-2 py-0.5 rounded-lg bg-white/90 dark:bg-slate-900/70 text-slate-700 dark:text-slate-200 border border-emerald-200/70 dark:border-emerald-800/40">
+                                            {it.qty}x {it.name} (${Number(it.origUsd || 0).toFixed(2)} → ${Number(it.finalUsd || 0).toFixed(2)})
+                                        </span>
+                                    ))}
+                                </div>
+                            )}
+                            <div className="flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400">
+                                <span>Aprobado por: <strong className="text-slate-700 dark:text-slate-200">{dec.decidedBy || 'Supervisor'}</strong></span>
+                                <span className="font-black text-slate-800 dark:text-white">Total: ${Number(dec.totalUsd || 0).toFixed(2)} · {formatBs(dec.totalBs || 0)} Bs</span>
+                            </div>
+                        </div>
+                    ))}
+                </div>
+            )}
+
+            {/* Pestaña dedicada: Decisiones (Aprobadas y Rechazadas) */}
+            {scope === 'decisiones' ? (
+                recentDecisions.length === 0 ? (
+                    <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/70 dark:border-slate-800 p-8 text-center">
+                        <div className="w-12 h-12 rounded-2xl bg-slate-100 dark:bg-slate-800 text-slate-400 flex items-center justify-center mx-auto mb-3">
+                            <Tag size={22} />
+                        </div>
+                        <p className="text-sm font-black text-slate-700 dark:text-slate-200">
+                            Sin aprobaciones ni rechazos registrados todavía
+                        </p>
+                        <p className="text-xs text-slate-400 mt-1">
+                            Aquí quedarán registradas al instante todas las solicitudes que apruebes o rechaces desde tu teléfono.
+                        </p>
+                    </div>
+                ) : (
+                    <div className="space-y-2.5">
+                        {recentDecisions.map(dec => {
+                            const isApproved = dec.decisionStatus === 'approved';
+                            const isCancelled = dec.decisionStatus === 'cancelled';
+                            const dt = dec.decidedAt || dec.createdAt;
+                            const timeStr = dt ? new Date(dt).toLocaleString('es-VE', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }) : '—';
+                            return (
+                                <div
+                                    key={dec.requestId}
+                                    className={`bg-white dark:bg-slate-900 rounded-2xl p-3.5 sm:p-4 border space-y-2 ${isApproved
+                                        ? 'border-emerald-200 dark:border-emerald-800/60'
+                                        : isCancelled
+                                            ? 'border-slate-200 dark:border-slate-700 opacity-80'
+                                            : 'border-red-200 dark:border-red-800/60'}`}
+                                >
+                                    <div className="flex flex-wrap items-center justify-between gap-2">
+                                        <div className="flex items-center gap-1.5 flex-wrap">
+                                            <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[10px] font-black ${isApproved
+                                                ? 'bg-emerald-100 dark:bg-emerald-900/50 text-emerald-700 dark:text-emerald-300'
+                                                : isCancelled
+                                                    ? 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+                                                    : 'bg-red-100 dark:bg-red-900/50 text-red-700 dark:text-red-300'}`}>
+                                                {isApproved ? <CheckCircle2 size={11} /> : <XCircle size={11} />}
+                                                {isApproved ? 'Aprobada' : isCancelled ? 'Cancelada por cajero' : 'Rechazada'}
+                                            </span>
+                                            <span className="text-[11px] font-semibold text-slate-400 inline-flex items-center gap-1">
+                                                <Clock size={11} /> {timeStr}
+                                            </span>
+                                            <span className="px-2 py-0.5 rounded-lg text-[10px] font-bold bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
+                                                {dec.cashierName || 'Cajero'}
+                                            </span>
+                                        </div>
+                                        <div className="text-right">
+                                            <span className="text-sm font-black text-red-600 dark:text-red-400 block leading-none">
+                                                -${Number(dec.discountUsd || 0).toFixed(2)}
+                                            </span>
+                                            <span className="text-[10px] font-bold text-slate-400">
+                                                -{formatBs(dec.discountBs || 0)} Bs · Total ${Number(dec.totalUsd || 0).toFixed(2)}
+                                            </span>
+                                        </div>
+                                    </div>
+                                    {Array.isArray(dec.items) && dec.items.length > 0 && (
+                                        <div className="flex flex-wrap gap-1.5">
+                                            {dec.items.map((it, idx) => (
+                                                <span key={idx} className="text-[11px] font-bold px-2 py-0.5 rounded-lg bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border border-slate-200/70 dark:border-slate-700">
+                                                    {it.qty}x {it.name} (${Number(it.origUsd || 0).toFixed(2)} → ${Number(it.finalUsd || 0).toFixed(2)})
+                                                </span>
+                                            ))}
+                                        </div>
+                                    )}
+                                    <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400">
+                                        <span>
+                                            {isCancelled
+                                                ? 'El cajero canceló la solicitud antes de cobrar'
+                                                : (
+                                                    <>
+                                                        {isApproved ? 'Aprobó:' : 'Rechazó:'} <strong className="text-slate-700 dark:text-slate-200">{dec.decidedBy || 'Supervisor'}</strong>
+                                                        {!isApproved && dec.rejectReason ? ` · "${dec.rejectReason}"` : ''}
+                                                    </>
+                                                )}
+                                        </span>
+                                        {dec.reasonLabel && dec.reasonLabel !== 'Sin motivo' && (
+                                            <span className="text-amber-700 dark:text-amber-300 font-semibold">Motivo: {dec.reasonLabel}</span>
+                                        )}
+                                    </div>
+                                </div>
+                            );
+                        })}
+                    </div>
+                )
+            ) : visibleSales.length === 0 && pendingCheckoutApprovals.length === 0 ? (
                 <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/70 dark:border-slate-800 p-8 text-center">
                     <div className="w-12 h-12 rounded-2xl bg-slate-100 dark:bg-slate-800 text-slate-400 flex items-center justify-center mx-auto mb-3">
-                        <Percent size={22} />
+                        <Tag size={22} />
                     </div>
                     <p className="text-sm font-black text-slate-700 dark:text-slate-200">
                         {scope === 'turno'
@@ -305,17 +499,17 @@ export default function MonitorDescuentosTab({
                                 : 'Aún no hay descuentos registrados'}
                     </p>
                     <p className="text-xs text-slate-400 mt-1">
-                        Cada vez que caja aplique un descuento recibirás una alerta push y aparecerá aquí al instante.
+                        Cuando apruebes, rechaces o se cobre un descuento, aparecerá aquí al instante.
                     </p>
                 </div>
-            ) : (
+            ) : visibleSales.length > 0 ? (
                 <div className="space-y-2.5">
                     {visibleSales.map(sale => {
                         const discUsd = round2(Number(sale.discountAmountUsd || 0));
                         const totalUsd = round2(Number(sale.totalUsd || 0));
                         const subtotalUsd = round2(Number(sale.cartSubtotalUsd || sumR(totalUsd, discUsd)));
                         const pct = subtotalUsd > 0 ? round2(mulR(divR(discUsd, subtotalUsd), 100)) : 0;
-                        const isReviewed = reviewedIds.has(sale.id);
+                        const isReviewed = isSaleReviewed(sale);
                         const reasonText = sale.discountReasonLabel || getDiscountReasonLabel(sale.discountReason, sale.discountNote);
                         const cashierName = sale.discountAppliedBy || sale.cajero || sale.usuario || 'Caja';
                         const dateObj = sale.timestamp ? new Date(sale.timestamp) : null;
@@ -342,6 +536,11 @@ export default function MonitorDescuentosTab({
                                             <span className="px-2 py-0.5 rounded-lg text-[10px] font-bold bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
                                                 {cashierName}
                                             </span>
+                                            {sale.discountAuthMode === 'supervisor_remote' && (
+                                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[10px] font-black bg-emerald-100 dark:bg-emerald-900/40 text-emerald-700 dark:text-emerald-300">
+                                                    <ShieldCheck size={11} /> Aprob. Supervisor ({sale.discountApprovedBy || 'Remoto'})
+                                                </span>
+                                            )}
                                             {sale.discountAuthMode === 'admin_pin' && (
                                                 <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[10px] font-black bg-emerald-100 dark:bg-emerald-900/40 text-emerald-700 dark:text-emerald-300">
                                                     <ShieldCheck size={11} /> PIN: {sale.discountApprovedBy || 'Admin'}
@@ -408,7 +607,7 @@ export default function MonitorDescuentosTab({
                         );
                     })}
                 </div>
-            )}
+            ) : null}
         </div>
     );
 }

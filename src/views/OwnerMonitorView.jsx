@@ -18,6 +18,7 @@ import SupervisorPairingModal from '../components/Monitor/SupervisorPairingModal
 import MonitorKardexTab from '../components/Monitor/MonitorKardexTab';
 import MonitorArticlesTab from '../components/Monitor/MonitorArticlesTab';
 import MonitorHeader from '../components/Monitor/MonitorHeader';
+import PendingDiscountApprovalsBanner from '../components/Monitor/PendingDiscountApprovalsBanner';
 import MonitorTabs from '../components/Monitor/MonitorTabs';
 import MonitorCierresTab from '../components/Monitor/MonitorCierresTab';
 import MonitorInventarioTab from '../components/Monitor/MonitorInventarioTab';
@@ -38,7 +39,7 @@ import {
     Wallet, ArrowDownRight,
     ShieldCheck, Hash, AlertTriangle, Search, X, ChevronLeft, ChevronRight,
     MinusCircle, PlusCircle, Pencil, Trash2, Plus, UploadCloud, Sparkles, Gift, RotateCcw, Lock, Unlock, HandCoins,
-    Wrench, Truck, User, Lightbulb, Box, Home, Receipt, BarChart3, ShoppingBag, SlidersHorizontal, BookOpen, Percent
+    Wrench, Truck, User, Lightbulb, Box, Home, Receipt, BarChart3, ShoppingBag, SlidersHorizontal, BookOpen, Percent, Tag
 } from 'lucide-react';
 import {
     getEffectiveSaleTotalBs,
@@ -80,7 +81,7 @@ const MAIN_SUPERVISOR_TABS = [
         defaultSubTab: 'activo',
         subTabs: [
             { id: 'activo', label: 'Turno Activo', shortLabel: 'Turno', icon: Clock },
-            { id: 'descuentos', label: 'Descuentos', shortLabel: 'Desc.', icon: Percent },
+            { id: 'descuentos', label: 'Descuentos', shortLabel: 'Desc.', icon: Tag },
             { id: 'cierres', label: 'Historial de Cierres', shortLabel: 'Cierres', icon: Lock },
         ]
     },
@@ -146,13 +147,31 @@ export default function OwnerMonitorView({ theme, toggleTheme, triggerHaptic }) 
             } catch {
                 // Entornos SW-only o permiso bloqueado
             }
-            // Refrescar ventas a los 1.5s y 4.5s para dar margen al push de bodega_sales_v1 desde caja
-            timers.push(setTimeout(() => triggerRefresh?.(), 1500));
-            timers.push(setTimeout(() => triggerRefresh?.(), 4500));
+            // 1 solo refresh diferido a los 3s para reducir egress a la mitad
+            timers.push(setTimeout(() => triggerRefresh?.(), 3000));
+        };
+        const handleApprovalRequested = (event) => {
+            const row = event?.detail;
+            if (!row?.message) return;
+            showToast(row.message, 'warning', 10000);
+            triggerHaptic?.();
+            try {
+                if (typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'granted') {
+                    new Notification('🔐 Solicitud de Descuento en Caja', {
+                        body: row.message,
+                        icon: '/apple-touch-icon.png',
+                        tag: `discount-approval-${row.id || Date.now()}`,
+                    });
+                }
+            } catch {
+                // Entornos SW-only o permiso bloqueado
+            }
         };
         window.addEventListener('dj_discount_alert_received', handleDiscountAlert);
+        window.addEventListener('dj_discount_approval_requested', handleApprovalRequested);
         return () => {
             window.removeEventListener('dj_discount_alert_received', handleDiscountAlert);
+            window.removeEventListener('dj_discount_approval_requested', handleApprovalRequested);
             timers.forEach(t => clearTimeout(t));
         };
     }, [triggerRefresh, triggerHaptic]);
@@ -790,6 +809,13 @@ export default function OwnerMonitorView({ theme, toggleTheme, triggerHaptic }) 
                 handleDownloadRemoteBackup={handleDownloadRemoteBackup}
                 handleAutoRepairPairing={handleAutoRepairPairing}
             >
+                <PendingDiscountApprovalsBanner
+                    primaryDeviceId={pairedDeviceId}
+                    monitorDeviceId={monitorDeviceId}
+                    decidedBy={intercomSenderName}
+                    showToast={showToast}
+                    triggerHaptic={triggerHaptic}
+                />
                 <MonitorTabs {...monitorCtx} />
             </MonitorHeader>
             <MonitorOverlays

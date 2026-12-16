@@ -28,6 +28,7 @@ import CheckoutModalPOS from '../components/Sales/CheckoutModalPOS';
 import CustomAmountModal from '../components/Sales/CustomAmountModal';
 import KeyboardHelpModal from '../components/Sales/KeyboardHelpModal';
 import DiscountModal from '../components/Sales/DiscountModal';
+import DiscountApprovalWaitModal from '../components/Sales/DiscountApprovalWaitModal';
 import CajaCerradaOverlay from '../components/Sales/CajaCerradaOverlay';
 import ModularComboPickerModal from '../components/Sales/ModularComboPickerModal';
 import DeferredConsumptionModal from '../components/Sales/DeferredConsumptionModal';
@@ -37,6 +38,7 @@ import { getLocalISODate } from '../utils/dateHelpers';
 import { getOpenShiftMovements } from '../utils/shiftScope';
 import {
     DISCOUNT_POLICY_STORAGE_KEY,
+    computeCartApprovalHash,
     computeShiftDiscountsUsd,
     loadDiscountPolicy,
 } from '../utils/discountPolicy';
@@ -78,6 +80,8 @@ export default function SalesView({
     const activeUser = useAuthStore(s => s.usuarioActivo);
     const [showDiscountModal, setShowDiscountModal] = useState(false);
     const [discountTargetItem, setDiscountTargetItem] = useState(null);
+    const [showApprovalWaitModal, setShowApprovalWaitModal] = useState(false);
+    const [approvedDiscount, setApprovedDiscount] = useState(null); // { hash, approvedBy, authMode, expiresAt }
     const [discountPolicy, setDiscountPolicy] = useState(() => loadDiscountPolicy());
 
     useEffect(() => {
@@ -397,14 +401,37 @@ export default function SalesView({
         FinancialEngine.buildCartTotals(cart, discount, effectiveRate, copEnabled ? tasaCop : 0, rates?.bcv?.price || effectiveRate, bsRoundingStep)
     , [cart, discount, effectiveRate, copEnabled, tasaCop, rates, bsRoundingStep]);
 
+    const currentApprovalHash = useMemo(() => computeCartApprovalHash(cart, discount, {
+        subtotalUsd: cartSubtotalUsd,
+        subtotalBs: cartSubtotalBs,
+        discountAmountUsd,
+        discountAmountBs,
+        totalUsd: cartTotalUsd,
+        totalBs: cartTotalBs,
+    }), [cart, discount, cartSubtotalUsd, cartSubtotalBs, discountAmountUsd, discountAmountBs, cartTotalUsd, cartTotalBs]);
+
+    // Anti-trampa: si la cesta queda vacía o el cajero cambia productos/descuentos tras aprobar, invalida la aprobación
+    useEffect(() => {
+        if (cart.length === 0 && approvedDiscount) {
+            setApprovedDiscount(null);
+            return;
+        }
+        if (approvedDiscount && approvedDiscount.hash !== currentApprovalHash) {
+            setApprovedDiscount(null);
+        }
+    }, [cart.length, approvedDiscount, currentApprovalHash]);
+
     // Variables estáticas para pasar a los componentes hijos
     const firstItemDiscount = cart.find(i => i?.discount?.value > 0)?.discount || null;
     const effectiveReason = discount?.reason || firstItemDiscount?.reason || null;
     const effectiveReasonLabel = discount?.reasonLabel || firstItemDiscount?.reasonLabel || null;
     const effectiveNote = discount?.note || firstItemDiscount?.note || '';
     const effectiveAppliedBy = discount?.appliedBy || firstItemDiscount?.appliedBy || null;
-    const effectiveApprovedBy = discount?.approvedBy || firstItemDiscount?.approvedBy || null;
-    const effectiveAuthMode = discount?.authMode || firstItemDiscount?.authMode || null;
+    const validApproval = approvedDiscount && approvedDiscount.hash === currentApprovalHash && approvedDiscount.expiresAt > Date.now()
+        ? approvedDiscount
+        : null;
+    const effectiveApprovedBy = validApproval?.approvedBy || discount?.approvedBy || firstItemDiscount?.approvedBy || null;
+    const effectiveAuthMode = validApproval?.authMode || discount?.authMode || firstItemDiscount?.authMode || null;
 
     const discountData = useMemo(() => ({
         active: discountAmountUsd > 0 || discountAmountBs > 0,
@@ -452,6 +479,26 @@ export default function SalesView({
             s.items.length > 0
         ) || null;
     }, [salesData]);
+
+    const handleRequestCheckout = useCallback(() => {
+        triggerHaptic && triggerHaptic();
+        const isAdminUser = String(activeUser?.rol || '').toUpperCase() === 'ADMIN';
+        const hasAnyDiscount = discountAmountUsd > 0 || discountAmountBs > 0;
+        const needsApproval = !isAdminUser && hasAnyDiscount && Boolean(discountPolicy?.requireSupervisorApproval);
+        const alreadyApproved = Boolean(
+            approvedDiscount &&
+            approvedDiscount.hash === currentApprovalHash &&
+            approvedDiscount.expiresAt > Date.now()
+        );
+
+        if (needsApproval && !alreadyApproved) {
+            setIsCartSheetOpen(false);
+            setShowApprovalWaitModal(true);
+            return;
+        }
+        setShowCheckout(true);
+        setIsCartSheetOpen(false);
+    }, [triggerHaptic, activeUser, discountAmountUsd, discountAmountBs, discountPolicy, approvedDiscount, currentApprovalHash]);
 
     const handleClearAllDiscounts = useCallback(() => {
         triggerHaptic && triggerHaptic();
@@ -597,7 +644,7 @@ export default function SalesView({
                     setIsAperturaOpen(true);
                     return;
                 }
-                if (cart.length > 0 && !showCheckout && !showReceipt) setShowCheckout(true);
+                if (cart.length > 0 && !showCheckout && !showReceipt && !showApprovalWaitModal) handleRequestCheckout();
             }
             if (e.key === 'Escape') {
                 if (showCheckout) { setShowCheckout(false); setSelectedCustomerId(''); }
@@ -606,7 +653,7 @@ export default function SalesView({
         };
         window.addEventListener('keydown', handler);
         return () => window.removeEventListener('keydown', handler);
-    }, [cart, showCheckout, showReceipt, todayAperturaData, playError]);
+    }, [cart, showCheckout, showReceipt, showApprovalWaitModal, todayAperturaData, playError, handleRequestCheckout]);
 
     // ── Checkout Flow Hook ──────────────────────────
     const { handleCheckout, handleCreateCustomer, handleSaveApertura } = useCheckoutFlow({
@@ -1175,7 +1222,7 @@ export default function SalesView({
                         }}
                         onClearItemDiscount={handleClearItemDiscount}
                         updateQty={updateQty} removeFromCart={removeFromCart}
-                        onCheckout={() => { triggerHaptic && triggerHaptic(); setShowCheckout(true); }}
+                        onCheckout={handleRequestCheckout}
                         onClearCart={() => { triggerHaptic && triggerHaptic(); setShowClearCartConfirm(true); }}
                         onOpenCustomAmount={handleOpenCustomAmount}
                         onOpenLastReceipt={latestSaleReceipt ? handleOpenLastReceipt : null}
@@ -1250,7 +1297,7 @@ export default function SalesView({
                         }}
                         onClearItemDiscount={handleClearItemDiscount}
                                     updateQty={updateQty} removeFromCart={removeFromCart}
-                                    onCheckout={() => { triggerHaptic && triggerHaptic(); setShowCheckout(true); setIsCartSheetOpen(false); }}
+                                    onCheckout={handleRequestCheckout}
                                     onClearCart={() => { triggerHaptic && triggerHaptic(); setShowClearCartConfirm(true); }}
                                     triggerHaptic={triggerHaptic}
                                     cartSelectedIndex={cartSelectedIndex}
@@ -1361,6 +1408,55 @@ export default function SalesView({
                     discountPolicy={discountPolicy}
                     shiftUsedUsd={shiftUsedDiscountsUsd}
                     activeUser={activeUser}
+                />
+            )}
+
+            {/* Discount Approval Wait Modal (al pulsar Cobrar como Cajero con descuento) */}
+            {showApprovalWaitModal && (
+                <DiscountApprovalWaitModal
+                    approvalHash={currentApprovalHash}
+                    cashierName={activeUser?.nombre || 'Cajero'}
+                    subtotalUsd={cartSubtotalUsd}
+                    subtotalBs={cartSubtotalBs}
+                    totalUsd={cartTotalUsd}
+                    totalBs={cartTotalBs}
+                    discountUsd={discountAmountUsd}
+                    discountBs={discountAmountBs}
+                    reasonLabel={effectiveReasonLabel || 'Descuento en caja'}
+                    note={effectiveNote}
+                    items={cart.map((it, idx) => {
+                        const bd = itemDiscountBreakdown?.[idx];
+                        const origUsd = bd ? bd.grossUsd : round2(Number(it.priceUsd || 0) * Number(it.qty || 1));
+                        const origBs = bd ? bd.grossBs : 0;
+                        const itemDiscUsd = bd ? bd.discountUsd : 0;
+                        const itemDiscBs = bd ? bd.discountBs : 0;
+                        const finalUsd = bd ? bd.netUsd : origUsd;
+                        const finalBs = bd ? bd.netBs : origBs;
+                        const unitCostUsd = Number(it.costUsd ?? it.cost ?? 0);
+                        const lineCostUsd = unitCostUsd > 0 ? round2(unitCostUsd * Number(it.qty || 1)) : 0;
+                        return {
+                            name: it.name,
+                            qty: it.qty,
+                            origUsd,
+                            origBs,
+                            finalUsd,
+                            finalBs,
+                            discountUsd: itemDiscUsd,
+                            discountBs: itemDiscBs,
+                            costUsd: lineCostUsd,
+                            priceChanged: it.discount?.mode === 'price_override',
+                            hasItemDiscount: itemDiscUsd > 0 || itemDiscBs > 0,
+                        };
+                    })}
+                    onApproved={(approval) => {
+                        setApprovedDiscount(approval);
+                        setShowApprovalWaitModal(false);
+                        setShowCheckout(true);
+                        showToast(`Descuento aprobado por ${approval.approvedBy}`, 'success');
+                    }}
+                    onCancel={() => {
+                        setShowApprovalWaitModal(false);
+                    }}
                 />
             )}
 

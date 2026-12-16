@@ -4,11 +4,12 @@ export const DISCOUNT_POLICY_STORAGE_KEY = 'dj_discount_policy_v1';
 
 export const DEFAULT_DISCOUNT_POLICY = Object.freeze({
     enabledForCashier: true,
+    requireSupervisorApproval: true,
     maxPercentPerSale: 5,
     maxUsdPerSale: 1.0,
     maxUsdPerShift: 5.0,
     blockBelowCost: true,
-    requireReason: true,
+    requireReason: false,
     notifySupervisorPush: true,
     updatedAt: null,
     updatedBy: null,
@@ -49,6 +50,9 @@ export function normalizeDiscountPolicy(raw) {
         enabledForCashier: typeof src.enabledForCashier === 'boolean'
             ? src.enabledForCashier
             : DEFAULT_DISCOUNT_POLICY.enabledForCashier,
+        requireSupervisorApproval: typeof src.requireSupervisorApproval === 'boolean'
+            ? src.requireSupervisorApproval
+            : DEFAULT_DISCOUNT_POLICY.requireSupervisorApproval,
         maxPercentPerSale: Math.min(100, maxPercentRaw),
         maxUsdPerSale: toNonNegNumber(src.maxUsdPerSale, DEFAULT_DISCOUNT_POLICY.maxUsdPerSale),
         maxUsdPerShift: toNonNegNumber(src.maxUsdPerShift, DEFAULT_DISCOUNT_POLICY.maxUsdPerShift),
@@ -108,6 +112,107 @@ export function computeShiftDiscountsUsd(sales = []) {
         }
     }
     return sumR(amounts);
+}
+
+/**
+ * Calcula el descuento equivalente al cambiar el precio final de un artículo
+ * (solo permite bajar el precio; nunca subirlo ni alterar el catálogo).
+ *
+ * @param {Object} params
+ * @param {number} params.baseUsd - Subtotal actual de la línea en USD
+ * @param {number} params.baseBs - Subtotal actual de la línea en Bs
+ * @param {'usd'|'bs'} params.currency - Moneda en que se ingresó el precio final
+ * @param {number} params.newPrice - Precio final deseado en la moneda seleccionada
+ * @returns {{ valid: boolean, error: string|null, type: 'fixed'|'fixed_bs', value: number, discountUsd: number, discountBs: number, finalUsd: number, finalBs: number }}
+ */
+export function computePriceOverrideDiscount({ baseUsd = 0, baseBs = 0, currency = 'usd', newPrice = 0 }) {
+    const origUsd = round2(Math.max(0, Number(baseUsd) || 0));
+    const origBs = round2(Math.max(0, Number(baseBs) || 0));
+    const target = round2(Number(newPrice));
+
+    if (!Number.isFinite(target) || target < 0) {
+        return { valid: false, error: 'Ingresa un precio válido.', type: currency === 'bs' ? 'fixed_bs' : 'fixed', value: 0, discountUsd: 0, discountBs: 0, finalUsd: origUsd, finalBs: origBs };
+    }
+
+    if (currency === 'bs') {
+        if (origBs <= 0) {
+            return { valid: false, error: 'Este artículo no tiene precio en Bs configurado.', type: 'fixed_bs', value: 0, discountUsd: 0, discountBs: 0, finalUsd: origUsd, finalBs: origBs };
+        }
+        if (target >= origBs) {
+            return { valid: false, error: `El precio nuevo debe ser menor a Bs ${origBs.toFixed(2)}.`, type: 'fixed_bs', value: 0, discountUsd: 0, discountBs: 0, finalUsd: origUsd, finalBs: origBs };
+        }
+        const discountBs = round2(subR(origBs, target));
+        const discountUsd = target <= 0
+            ? origUsd
+            : (origUsd > 0 ? Math.min(origUsd, round2((origUsd * discountBs) / origBs)) : 0);
+        return {
+            valid: discountBs > 0,
+            error: null,
+            type: 'fixed_bs',
+            value: discountBs,
+            discountUsd,
+            discountBs,
+            finalUsd: round2(Math.max(0, subR(origUsd, discountUsd))),
+            finalBs: target,
+        };
+    }
+
+    if (origUsd <= 0) {
+        return { valid: false, error: 'Este artículo no tiene precio en USD configurado.', type: 'fixed', value: 0, discountUsd: 0, discountBs: 0, finalUsd: origUsd, finalBs: origBs };
+    }
+    if (target >= origUsd) {
+        return { valid: false, error: `El precio nuevo debe ser menor a $${origUsd.toFixed(2)}.`, type: 'fixed', value: 0, discountUsd: 0, discountBs: 0, finalUsd: origUsd, finalBs: origBs };
+    }
+    const discountUsd = round2(subR(origUsd, target));
+    const discountBs = target <= 0
+        ? origBs
+        : (origBs > 0 ? Math.min(origBs, round2((origBs * discountUsd) / origUsd)) : 0);
+    return {
+        valid: discountUsd > 0,
+        error: null,
+        type: 'fixed',
+        value: discountUsd,
+        discountUsd,
+        discountBs,
+        finalUsd: target,
+        finalBs: round2(Math.max(0, subR(origBs, discountBs))),
+    };
+}
+
+/**
+ * Genera una huella determinista del carrito + descuentos + totales.
+ * Si el cajero altera productos, cantidades o descuentos tras una aprobación,
+ * la huella cambia y la aprobación anterior queda invalidada automáticamente.
+ */
+export function computeCartApprovalHash(cart = [], discountData = null, totals = null) {
+    const itemsSig = (Array.isArray(cart) ? cart : []).map(item => ({
+        id: String(item?.id || item?._originalId || item?.name || ''),
+        q: round2(Number(item?.qty || 0)),
+        p: round2(Number(item?.priceUsd || 0)),
+        dt: item?.discount?.type || null,
+        dv: round2(Number(item?.discount?.value || 0)),
+    }));
+    const globalSig = {
+        t: discountData?.type || null,
+        v: round2(Number(discountData?.value || 0)),
+    };
+    const totalsSig = totals ? {
+        su: round2(Number(totals.subtotalUsd || 0)),
+        sb: round2(Number(totals.subtotalBs || 0)),
+        du: round2(Number(totals.discountAmountUsd || 0)),
+        db: round2(Number(totals.discountAmountBs || 0)),
+        tu: round2(Number(totals.totalUsd || 0)),
+        tb: round2(Number(totals.totalBs || 0)),
+    } : null;
+
+    const raw = JSON.stringify({ items: itemsSig, global: globalSig, totals: totalsSig });
+    // FNV-1a 32-bit hash (síncrono, determinista, sin dependencias WebCrypto)
+    let hash = 0x811c9dc5;
+    for (let i = 0; i < raw.length; i++) {
+        hash ^= raw.charCodeAt(i);
+        hash = Math.imul(hash, 0x01000193);
+    }
+    return `cart_${(hash >>> 0).toString(16).padStart(8, '0')}_${itemsSig.length}`;
 }
 
 /**
@@ -204,6 +309,7 @@ export function evaluateDiscountAuthorization({
         return {
             allowed: true,
             requiresAdminPin: false,
+            requiresSupervisorApproval: false,
             blockedReason: null,
             discountAmountUsd: 0,
             discountAmountBs: 0,
@@ -226,7 +332,35 @@ export function evaluateDiscountAuthorization({
         return {
             allowed: true,
             requiresAdminPin: false,
+            requiresSupervisorApproval: false,
             blockedReason: belowCost ? 'Advertencia: el total queda por debajo del costo.' : null,
+            discountAmountUsd,
+            discountAmountBs,
+            newTotalUsd,
+            newTotalBs,
+            effectivePercent,
+            targetEffectivePercent,
+            combinedSaleDiscountUsd,
+            remainingShiftUsd,
+            belowCost,
+            totalCostUsd,
+            exceedsSalePercent: false,
+            exceedsSaleUsd: false,
+            exceedsShiftCap: false,
+        };
+    }
+
+    // Modo de bloqueo total al cobrar: el cajero puede cargar cualquier descuento
+    // en el carrito sin tope, pero la venta queda bloqueada al pulsar Cobrar hasta
+    // que el Supervisor apruebe (remoto) o un Admin ingrese su PIN en caja.
+    if (policy.requireSupervisorApproval) {
+        return {
+            allowed: true,
+            requiresAdminPin: false,
+            requiresSupervisorApproval: true,
+            blockedReason: belowCost
+                ? `Queda por debajo del costo ($${totalCostUsd.toFixed(2)}). Requerirá aprobación del Supervisor al cobrar.`
+                : 'Se enviará al Supervisor para aprobar al pulsar Cobrar.',
             discountAmountUsd,
             discountAmountBs,
             newTotalUsd,
@@ -268,6 +402,7 @@ export function evaluateDiscountAuthorization({
     return {
         allowed: !requiresAdminPin,
         requiresAdminPin,
+        requiresSupervisorApproval: false,
         blockedReason,
         discountAmountUsd,
         discountAmountBs,
@@ -310,9 +445,11 @@ export function buildDiscountAlertMessage(sale, { deferred = false } = {}) {
         }
     }
 
-    const authTag = sale?.discountAuthMode === 'admin_pin' && sale?.discountApprovedBy
-        ? ` [PIN:${String(sale.discountApprovedBy).trim().slice(0, 12)}]`
-        : '';
+    const authTag = sale?.discountAuthMode === 'supervisor_remote'
+        ? ' [Aprob.Sup]'
+        : sale?.discountAuthMode === 'admin_pin' && sale?.discountApprovedBy
+            ? ` [PIN:${String(sale.discountApprovedBy).trim().slice(0, 12)}]`
+            : '';
 
     const discountedItems = Array.isArray(sale?.items)
         ? sale.items.filter(i => Number(i?.discountAmountUsd || 0) > 0)

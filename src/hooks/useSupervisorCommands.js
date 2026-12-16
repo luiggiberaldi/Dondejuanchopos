@@ -270,6 +270,14 @@ export function useSupervisorCommands(deviceId) {
 
         const processCommand = async (command) => {
             if (!command || command.status !== 'pending') return;
+            // Solicitudes y respuestas de aprobación de descuento en vivo se manejan
+            // directamente en DiscountApprovalWaitModal y OwnerMonitorView.
+            if (
+                command.payload?.action === 'discount_approval_request' ||
+                command.payload?.action === 'discount_approval_decision'
+            ) {
+                return;
+            }
             // FASE 3A: aislamiento de la instancia fantasma. Con gate registrado,
             // solo la instancia primaria procesa comandos; las demás NO los
             // consumen (quedan pending para la caja real). Sin gate → fail-open
@@ -362,7 +370,15 @@ export function useSupervisorCommands(deviceId) {
                     console.error('[SupervisorCommands] Error al aplicar rate_change:', err);
                     await updateCommandStatus(command.id, 'failed', err?.message);
                 }
-            } else if (command.command_type === 'inventory_update' && command.payload?.action !== 'enable_feature' && command.payload?.action !== 'replace_sales_history' && command.payload?.action !== 'sale_number_claim' && command.payload?.action !== 'discount_policy_sync') {
+            } else if (
+                command.command_type === 'inventory_update' &&
+                command.payload?.action !== 'enable_feature' &&
+                command.payload?.action !== 'replace_sales_history' &&
+                command.payload?.action !== 'sale_number_claim' &&
+                command.payload?.action !== 'discount_policy_sync' &&
+                command.payload?.action !== 'discount_approval_request' &&
+                command.payload?.action !== 'discount_approval_decision'
+            ) {
                 if (command.payload?.action === 'update_discount_policy') {
                     try {
                         const { saveDiscountPolicyLocal } = await import('../utils/discountPolicy');
