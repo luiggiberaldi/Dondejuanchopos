@@ -11,11 +11,13 @@ export function useSalesKeyboard({
     showRateConfig,
     showKeyboardHelp,
     showDiscountModal,
+    showApprovalWaitModal,
     searchInputRef,
     setCartSelectedIndex,
     setShowClearCartConfirm,
     cartRef,
     setShowCheckout,
+    onCheckout,
     cartSelectedIndex,
     updateQty,
     removeFromCart
@@ -25,7 +27,7 @@ export function useSalesKeyboard({
             if (!todayAperturaData) return; // Block all shortcuts if box is closed
             
             // Block shortcuts if any modal is open
-            if (showCheckout || showReceipt || hierarchyPending || weightPending || showClearCartConfirm || showCustomAmountModal || showRateConfig || showKeyboardHelp || showDiscountModal) return;
+            if (showCheckout || showReceipt || hierarchyPending || weightPending || showClearCartConfirm || showCustomAmountModal || showRateConfig || showKeyboardHelp || showDiscountModal || showApprovalWaitModal) return;
 
             const isTyping = document.activeElement === searchInputRef.current || document.activeElement?.tagName === 'INPUT';
 
@@ -45,10 +47,13 @@ export function useSalesKeyboard({
                 return;
             }
 
-            // F9: Process Checkout
+            // F9: Process Checkout (siempre pasa por handleRequestCheckout para validar aprobación de descuentos)
             if (e.key === 'F9') {
                 e.preventDefault();
-                if (cartRef.current.length > 0) setShowCheckout(true);
+                if (cartRef.current.length > 0) {
+                    if (typeof onCheckout === 'function') onCheckout();
+                    else setShowCheckout(true);
+                }
                 return;
             }
 
@@ -113,7 +118,7 @@ export function useSalesKeyboard({
     }, [
         todayAperturaData, showCheckout, showReceipt, hierarchyPending, weightPending, 
         showClearCartConfirm, showCustomAmountModal, showRateConfig, showKeyboardHelp, 
-        showDiscountModal, searchInputRef, setCartSelectedIndex, setShowClearCartConfirm, 
-        cartRef, setShowCheckout, cartSelectedIndex, updateQty, removeFromCart
+        showDiscountModal, showApprovalWaitModal, searchInputRef, setCartSelectedIndex, setShowClearCartConfirm, 
+        cartRef, setShowCheckout, onCheckout, cartSelectedIndex, updateQty, removeFromCart
     ]);
 }

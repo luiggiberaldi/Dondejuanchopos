@@ -26,7 +26,7 @@ function getCheckoutDiagnosticCode(error) {
 export function useCheckoutFlow({
     cart, cartTotalUsd, cartTotalBs, cartSubtotalUsd,
     selectedCustomerId, customers, setCustomers, products, setProducts,
-    effectiveRate, tasaCop, copEnabled, discountData, useAutoRate, bcvRate,
+    effectiveRate, tasaCop, copEnabled, discountData, useAutoRate, bcvRate, bsRoundingStep,
     setSalesData, setShowReceipt, setShowCheckout, setSelectedCustomerId,
     setCart, setCartSelectedIndex, setShowConfetti, setTodayAperturaData, setIsAperturaOpen,
     playCheckout, playError, notifyLowStock, notifySaleComplete, triggerHaptic, paymentMethods,
@@ -71,6 +71,7 @@ export function useCheckoutFlow({
             discountData,
             useAutoRate,
             bcvRate,
+            bsRoundingStep,
             paymentMethods,
             checkoutOperationId: totalOverrides?.checkoutOperationId ?? changeBreakdown?.checkoutOperationId
         };
@@ -133,7 +134,7 @@ export function useCheckoutFlow({
         setShowConfetti(true);
         notifyLowStock(result.updatedProducts);
         notifySaleComplete && notifySaleComplete(result.sale);
-        if (!result.duplicate && Number(result.sale?.discountAmountUsd || 0) > 0) {
+        if (!result.duplicate && (Number(result.sale?.discountAmountUsd || 0) > 0 || Number(result.sale?.discountAmountBs || 0) > 0)) {
             enqueueAndSendDiscountAlert(result.sale).catch(() => {});
         }
 

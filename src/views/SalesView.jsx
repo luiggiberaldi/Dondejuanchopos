@@ -4,7 +4,7 @@ import { useState, useEffect, useCallback, useRef, useMemo, useDeferredValue } f
 import { FinancialEngine } from '../core/FinancialEngine';
 import { storageService } from '../utils/storageService';
 import { CurrencyService } from '../services/CurrencyService';
-import { round2, divR } from '../utils/dinero';
+import { round2, divR, subR, sumR } from '../utils/dinero';
 import { matchProductSearch } from '../utils/searchUtils';
 import { useSounds } from '../hooks/useSounds';
 import { useVoiceSearch } from '../hooks/useVoiceSearch';
@@ -500,6 +500,12 @@ export default function SalesView({
         setIsCartSheetOpen(false);
     }, [triggerHaptic, activeUser, discountAmountUsd, discountAmountBs, discountPolicy, approvedDiscount, currentApprovalHash]);
 
+    const handleClearGlobalDiscount = useCallback(() => {
+        triggerHaptic && triggerHaptic();
+        setDiscount({ type: 'percentage', value: 0 });
+        setApprovedDiscount(null);
+    }, [triggerHaptic, setDiscount]);
+
     const handleClearAllDiscounts = useCallback(() => {
         triggerHaptic && triggerHaptic();
         setDiscount({ type: 'percentage', value: 0 });
@@ -633,19 +639,9 @@ export default function SalesView({
     // Return focus after closing modals
     useEffect(() => { if (!showCheckout && !showReceipt && searchInputRef.current) searchInputRef.current.focus(); }, [showCheckout, showReceipt]);
 
-    // Global keybinds (F9 = checkout, Escape = close modals)
+    // Global keybind: Escape = close modals (F9 se gestiona únicamente en useSalesKeyboard → handleRequestCheckout)
     useEffect(() => {
         const handler = (e) => {
-            if (e.key === 'F9') {
-                e.preventDefault();
-                if (!todayAperturaData) {
-                    playError && playError();
-                    showToast('Debes aperturar la caja antes de cobrar.', 'warning');
-                    setIsAperturaOpen(true);
-                    return;
-                }
-                if (cart.length > 0 && !showCheckout && !showReceipt && !showApprovalWaitModal) handleRequestCheckout();
-            }
             if (e.key === 'Escape') {
                 if (showCheckout) { setShowCheckout(false); setSelectedCustomerId(''); }
                 else if (showReceipt) { setShowReceipt(null); setSelectedCustomerId(''); }
@@ -653,13 +649,13 @@ export default function SalesView({
         };
         window.addEventListener('keydown', handler);
         return () => window.removeEventListener('keydown', handler);
-    }, [cart, showCheckout, showReceipt, showApprovalWaitModal, todayAperturaData, playError, handleRequestCheckout]);
+    }, [showCheckout, showReceipt]);
 
     // ── Checkout Flow Hook ──────────────────────────
     const { handleCheckout, handleCreateCustomer, handleSaveApertura } = useCheckoutFlow({
         cart, cartTotalUsd, cartTotalBs, cartSubtotalUsd,
         selectedCustomerId, customers, setCustomers, products, setProducts,
-        effectiveRate, tasaCop, copEnabled, discountData, useAutoRate, bcvRate: rates?.bcv?.price || effectiveRate,
+        effectiveRate, tasaCop, copEnabled, discountData, useAutoRate, bcvRate: rates?.bcv?.price || effectiveRate, bsRoundingStep,
         setSalesData, setShowReceipt, setShowCheckout, setSelectedCustomerId,
         setCart, setCartSelectedIndex, setShowConfetti, setTodayAperturaData, setIsAperturaOpen,
         playCheckout, playError, notifyLowStock, notifySaleComplete, triggerHaptic, paymentMethods,
@@ -827,8 +823,18 @@ export default function SalesView({
 
         setCart(prev => {
             const existing = prev.find(i => i.id === cartId);
-            if (existing && !qtyOverride) return prev.map(i => i.id === cartId ? { ...i, qty: i.qty + 1 } : i);
-            if (existing && qtyOverride) return prev.map(i => i.id === cartId ? { ...i, qty: i.qty + qtyOverride } : i);
+            if (existing) {
+                const nextQty = existing.qty + (qtyOverride || 1);
+                if (existing.discount?.value > 0) {
+                    showToast(`Descuento retirado de ${existing.name} al cambiar cantidad`, 'info');
+                }
+                return prev.map(i => {
+                    if (i.id !== cartId) return i;
+                    const updated = { ...i, qty: nextQty };
+                    delete updated.discount;
+                    return updated;
+                });
+            }
 
             const itemCostBs = productForCart.costBs || (productForCart.costUsd ? productForCart.costUsd * effectiveRate : 0);
             return [{
@@ -917,12 +923,23 @@ export default function SalesView({
             }
         }
 
+        let clearedDiscountName = null;
         setCart(prev => prev.map(i => {
             if (i.id !== id) return i;
             let newQty = Math.round((i.qty + delta) * 1000) / 1000;
             if (newQty < 0) newQty = 0;
-            return newQty === 0 ? null : { ...i, qty: newQty };
+            if (newQty === 0) return null;
+            if (i.discount?.value > 0) {
+                clearedDiscountName = i.name;
+                const copy = { ...i, qty: newQty };
+                delete copy.discount;
+                return copy;
+            }
+            return { ...i, qty: newQty };
         }).filter(Boolean));
+        if (clearedDiscountName) {
+            showToast(`Descuento retirado de ${clearedDiscountName} al cambiar cantidad`, 'info');
+        }
     };
 
     const removeFromCart = (id) => {
@@ -1033,8 +1050,8 @@ export default function SalesView({
     useSalesKeyboard({
         todayAperturaData, showCheckout, showReceipt, hierarchyPending, weightPending,
         showClearCartConfirm, showCustomAmountModal, showRateConfig, showKeyboardHelp,
-        showDiscountModal, searchInputRef, setCartSelectedIndex, setShowClearCartConfirm,
-        cartRef, setShowCheckout, cartSelectedIndex, updateQty, removeFromCart
+        showDiscountModal, showApprovalWaitModal, searchInputRef, setCartSelectedIndex, setShowClearCartConfirm,
+        cartRef, setShowCheckout, onCheckout: handleRequestCheckout, cartSelectedIndex, updateQty, removeFromCart
     });
 
     // ── Loading ───────────────────────────────────
@@ -1215,7 +1232,7 @@ export default function SalesView({
                         discountData={discountData}
                         itemDiscountBreakdown={itemDiscountBreakdown}
                         onOpenDiscount={() => { setDiscountTargetItem(null); setShowDiscountModal(true); }}
-                        onClearDiscount={handleClearAllDiscounts}
+                        onClearDiscount={handleClearGlobalDiscount}
                         onOpenItemDiscount={(item, idx, subtotalUsd, subtotalBs) => {
                             setDiscountTargetItem({ item, index: idx, subtotalUsd, subtotalBs });
                             setShowDiscountModal(true);
@@ -1290,7 +1307,7 @@ export default function SalesView({
                                     discountData={discountData}
                         itemDiscountBreakdown={itemDiscountBreakdown}
                         onOpenDiscount={() => { setDiscountTargetItem(null); setShowDiscountModal(true); }}
-                        onClearDiscount={handleClearAllDiscounts}
+                        onClearDiscount={handleClearGlobalDiscount}
                         onOpenItemDiscount={(item, idx, subtotalUsd, subtotalBs) => {
                             setDiscountTargetItem({ item, index: idx, subtotalUsd, subtotalBs });
                             setShowDiscountModal(true);
@@ -1399,8 +1416,16 @@ export default function SalesView({
                         setShowDiscountModal(false);
                     }}
                     cart={cart}
-                    cartSubtotalUsd={cartSubtotalUsd}
-                    cartSubtotalBs={cartSubtotalBs}
+                    cartSubtotalUsd={
+                        discountTargetItem
+                            ? cartSubtotalUsd
+                            : round2(Math.max(0, subR(cartSubtotalUsd, itemDiscountsTotalUsd)))
+                    }
+                    cartSubtotalBs={
+                        discountTargetItem
+                            ? cartSubtotalBs
+                            : round2(Math.max(0, subR(cartSubtotalBs, sumR((itemDiscountBreakdown || []).map(b => b?.discountBs || 0)))))
+                    }
                     effectiveRate={effectiveRate}
                     tasaCop={tasaCop}
                     copEnabled={copEnabled}

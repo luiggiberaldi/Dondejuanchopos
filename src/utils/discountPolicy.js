@@ -301,7 +301,12 @@ export function evaluateDiscountAuthorization({
     const targetEffectivePercent = baseUsd > 0 ? round2(mulR(divR(discountAmountUsd, baseUsd), 100)) : 0;
 
     const { hasCostData, totalCostUsd } = computeCartCostUsd(cart);
-    const belowCost = hasCostData && discountAmountUsd > 0 && newTotalUsd < totalCostUsd;
+    // Evaluar margen bajo costo usando el total neto REAL de la venta cuando es descuento global
+    // (restando también los descuentos previos de artículos) para evitar evasión combinada.
+    const effectiveNetForCostUsd = targetSubtotalUsd != null
+        ? newTotalUsd
+        : round2(Math.max(0, subR(fullCartSubtotalUsd, combinedSaleDiscountUsd)));
+    const belowCost = hasCostData && (discountAmountUsd > 0 || discountAmountBs > 0) && effectiveNetForCostUsd < totalCostUsd;
 
     const remainingShiftUsd = Math.max(0, subR(policy.maxUsdPerShift, usedShift));
 

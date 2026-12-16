@@ -41,6 +41,10 @@ export default function DiscountModal({
 
     const isDualPriceItem = Boolean(
         isItemMode && (
+            Number(targetItem?.item?.priceBsManual || 0) > 0 ||
+            Number(targetItem?.item?.priceBsUsdRef || 0) > 0 ||
+            targetItem?.item?.pricingMode === 'bs_fijo' ||
+            targetItem?.item?.pricingMode === 'dual_usd' ||
             Number(targetItem?.item?.precioBsFijo || 0) > 0 ||
             targetItem?.item?.tipoPrecio === 'bs_fijo' ||
             targetItem?.item?.tipoPrecio === 'dual_usd' ||
@@ -274,8 +278,9 @@ export default function DiscountModal({
                     </button>
                 </div>
 
-                {/* Body */}
-                <form onSubmit={handleSubmit} className="p-4 sm:p-5 flex flex-col gap-3.5 overflow-y-auto">
+                {/* Body + Footer fijo para pantallas 768px */}
+                <form onSubmit={handleSubmit} className="flex flex-col flex-1 min-h-0 overflow-hidden">
+                    <div className="p-4 sm:p-5 flex flex-col gap-3.5 overflow-y-auto flex-1 min-h-0">
                     {/* Selector de modo: Precio/Total final vs Restar monto */}
                     <div className="grid grid-cols-2 bg-slate-100 dark:bg-slate-950 p-1 rounded-2xl gap-1">
                         <button
@@ -488,13 +493,15 @@ export default function DiscountModal({
                         </div>
                     </div>
 
-                    {/* Actions */}
-                    <div className="flex gap-2.5 pt-1">
+                    </div>
+
+                    {/* Footer fijo con acciones siempre visibles */}
+                    <div className="shrink-0 px-4 sm:px-5 py-3.5 border-t border-slate-100 dark:border-slate-800 bg-white dark:bg-slate-900 flex gap-2.5">
                         {activeDiscount?.value > 0 && (
                             <button
                                 type="button"
                                 onClick={handleClear}
-                                className="px-4 py-3 rounded-xl font-bold text-sm bg-red-50 text-red-600 dark:bg-red-950/50 dark:text-red-400 hover:bg-red-100 dark:hover:bg-red-900/50 transition-colors active:scale-95"
+                                className="min-h-[44px] px-4 py-2.5 rounded-xl font-bold text-sm bg-red-50 text-red-600 dark:bg-red-950/50 dark:text-red-400 hover:bg-red-100 dark:hover:bg-red-900/50 transition-colors active:scale-95"
                             >
                                 Quitar
                             </button>
@@ -502,7 +509,7 @@ export default function DiscountModal({
                         <button
                             type="submit"
                             disabled={verifyingPin || Boolean(priceError)}
-                            className="flex-1 py-3 bg-brand hover:bg-brand-dark disabled:opacity-50 text-white font-black rounded-xl text-sm shadow-lg shadow-brand/25 transition-all active:scale-95"
+                            className="flex-1 min-h-[44px] py-2.5 bg-brand hover:bg-brand-dark disabled:opacity-50 text-white font-black rounded-xl text-sm shadow-lg shadow-brand/25 transition-colors active:scale-95"
                         >
                             {verifyingPin
                                 ? 'Verificando PIN...'

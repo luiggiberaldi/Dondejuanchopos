@@ -327,6 +327,19 @@ export default function PendingDiscountApprovalsBanner({
                                         -${Number(req.discountUsd || 0).toFixed(2)} · -{formatBs(req.discountBs || 0)} Bs
                                     </span>
                                 </div>
+                                {(() => {
+                                    const totalReqCostUsd = Array.isArray(req.items)
+                                        ? req.items.reduce((acc, it) => acc + (Number(it?.costUsd || 0) > 0 ? Number(it.costUsd) : 0), 0)
+                                        : 0;
+                                    const isSaleBelowCost = totalReqCostUsd > 0 && Number(req.totalUsd || 0) < totalReqCostUsd;
+                                    if (!isSaleBelowCost) return null;
+                                    return (
+                                        <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-red-100 dark:bg-red-950/60 border border-red-300 dark:border-red-800/70 text-[11px] font-black text-red-700 dark:text-red-300">
+                                            <span>Venta por debajo del costo</span>
+                                            <span>Costo total: ${totalReqCostUsd.toFixed(2)}</span>
+                                        </div>
+                                    );
+                                })()}
                                 <div className="flex items-center justify-between pt-1.5 border-t border-slate-200 dark:border-slate-700 text-sm">
                                     <span className="font-black text-slate-800 dark:text-white">Total a cobrar</span>
                                     <div className="text-right">

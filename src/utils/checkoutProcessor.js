@@ -14,6 +14,7 @@ import { expandCartToPhysicalDeductions, aggregatePhysicalDeductions } from './i
 import { applyInventoryOperationUnlocked } from '../services/inventoryOperationService';
 import { allocateSaleNumber } from './saleNumberAllocator'; // FASE 3B: numeración central
 import { checkoutStage, checkoutTxBegin, checkoutTxEnd } from './checkoutTelemetry';
+import { loadDiscountPolicy, evaluateDiscountAuthorization } from './discountPolicy';
 
 const SALES_KEY = 'bodega_sales_v1';
 const PRODUCTS_KEY = 'bodega_products_v1';
@@ -36,6 +37,7 @@ export async function processSaleTransaction({
     discountData,
     useAutoRate,
     bcvRate,
+    bsRoundingStep = null,
     paymentMethods,
     checkoutOperationId
 }) {
@@ -58,7 +60,7 @@ export async function processSaleTransaction({
         return { success: false, error: 'Tasa de cambio BCV inválida (<= 0). Configura la tasa antes de cobrar.' };
     }
     
-    const totals = FinancialEngine.buildCartTotals(cart, discountData, effectiveRate, copEnabled ? tasaCop : 0, bcvRate);
+    const totals = FinancialEngine.buildCartTotals(cart, discountData, effectiveRate, copEnabled ? tasaCop : 0, bcvRate, bsRoundingStep);
     if (totals.pricingErrors?.length) {
         const firstError = totals.pricingErrors[0];
         return {
@@ -66,6 +68,42 @@ export async function processSaleTransaction({
             error: `No se puede cobrar: ${firstError.itemName} no tiene un precio Bs válido para ${firstError.mode}.`,
             pricingErrors: totals.pricingErrors,
         };
+    }
+
+    // Candado final de seguridad para descuentos del cajero (impide cualquier bypass de UI/atajos)
+    const activeCheckoutUser = useAuthStore.getState().usuarioActivo;
+    const isCashierCheckout = Boolean(activeCheckoutUser && String(activeCheckoutUser.rol || '').toUpperCase() === 'CAJERO');
+    if (isCashierCheckout && (totals.discountAmountUsd > 0 || totals.discountAmountBs > 0)) {
+        const activePolicy = loadDiscountPolicy();
+        const authMode = discountData?.authMode || null;
+        const hasValidApproval = Boolean(discountData?.approvedBy) && (authMode === 'supervisor_remote' || authMode === 'admin_pin');
+        if (activePolicy.requireSupervisorApproval) {
+            if (!hasValidApproval) {
+                return {
+                    success: false,
+                    error: 'Este descuento requiere aprobación del Supervisor o PIN de Administrador antes de cobrar.',
+                };
+            }
+        } else if (!hasValidApproval) {
+            const authCheck = evaluateDiscountAuthorization({
+                policy: activePolicy,
+                userRole: 'CAJERO',
+                cart,
+                cartSubtotalUsd: totals.subtotalUsd,
+                targetSubtotalUsd: totals.subtotalUsd,
+                targetSubtotalBs: totals.subtotalBs,
+                effectiveRate,
+                discountType: totals.discountAmountUsd > 0 ? 'fixed' : 'fixed_bs',
+                discountValue: totals.discountAmountUsd > 0 ? totals.discountAmountUsd : totals.discountAmountBs,
+                shiftUsedUsd: 0,
+            });
+            if (authCheck.requiresAdminPin) {
+                return {
+                    success: false,
+                    error: authCheck.blockedReason || 'Este descuento requiere autorización de Administrador.',
+                };
+            }
+        }
     }
     const expectedBs = totals.totalBs;
     const bsDrift = Math.abs(subR(cartTotalBs, expectedBs));

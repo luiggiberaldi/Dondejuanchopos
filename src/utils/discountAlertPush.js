@@ -75,7 +75,7 @@ export async function enqueueAndSendDiscountAlert(sale, {
     policy = loadDiscountPolicy(),
     client = supabaseCloud,
 } = {}) {
-    if (!sale || Number(sale.discountAmountUsd || 0) <= 0) {
+    if (!sale || (Number(sale.discountAmountUsd || 0) <= 0 && Number(sale.discountAmountBs || 0) <= 0)) {
         return { sent: false, skipped: 'no_discount' };
     }
     if (policy?.notifySupervisorPush === false) {

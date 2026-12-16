@@ -151,7 +151,7 @@ export function buildTicketHtml(sale, bcvRate, paperConfig, settings) {
 
     // Generar bloque de subtotal y descuento dinámico
     let subtotalBlockHtml = '';
-    if (sale.discountAmountUsd > 0) {
+    if (Number(sale.discountAmountUsd || 0) > 0 || Number(sale.discountAmountBs || 0) > 0) {
         let subVal = '';
         let descVal = '';
 

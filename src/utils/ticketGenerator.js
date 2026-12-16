@@ -212,7 +212,7 @@ export async function generateTicketPDF(sale, bcvRate) {
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(8);
 
-    if (sale.discountAmountUsd > 0) {
+    if (Number(sale.discountAmountUsd || 0) > 0 || Number(sale.discountAmountBs || 0) > 0) {
         doc.setTextColor(...BODY);
         doc.text('SUBTOTAL:', M, y);
         doc.text(fmtUsd(sale.cartSubtotalUsd || (sale.totalUsd + sale.discountAmountUsd)), RIGHT, y, { align: 'right' });
