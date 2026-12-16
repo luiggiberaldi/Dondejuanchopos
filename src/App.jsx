@@ -64,7 +64,7 @@ import DesktopNavRail from './components/DesktopNavRail';
 const OwnerMonitorView = lazy(() => import('./views/OwnerMonitorView'));
 const PairingScanScreen = lazy(() => import('./components/PairingScanScreen'));
 
-function GlobalBsCongeladoHandler({ triggerHaptic }) {
+function GlobalBsCongeladoHandler({ triggerHaptic, isAdmin }) {
   const {
     isBsWizardOpen,
     closeBsCongeladoWizard,
@@ -74,11 +74,43 @@ function GlobalBsCongeladoHandler({ triggerHaptic }) {
     setProducts,
     effectiveRate,
     bsRoundingStep,
+    rateDropGuard,
+    resolveRateDropLocally,
   } = useProductContext();
+
+  const isHoldingRate = rateDropGuard?.status === 'holding' && Number(rateDropGuard?.floorRate) > 0;
 
   return (
     <>
       <BsCongeladoAlertBanner />
+      {isHoldingRate && (
+        <div className="fixed bottom-20 md:bottom-4 right-3 z-[140] max-w-md bg-amber-50 dark:bg-amber-950/90 border border-amber-300 dark:border-amber-700 text-amber-950 dark:text-amber-100 rounded-2xl shadow-lg px-3.5 py-2.5 flex flex-wrap items-center gap-2 text-xs">
+          <span className="font-bold">
+            Tasa protegida en <strong>{Number(rateDropGuard.floorRate).toFixed(2)} Bs</strong>{' '}
+            <span className="opacity-75">(mercado: {Number(rateDropGuard.liveRate).toFixed(2)} Bs)</span>
+          </span>
+          {isAdmin && (
+            <div className="flex items-center gap-1.5 ml-auto">
+              {rateDropGuard.decision === 'pending' && (
+                <button
+                  type="button"
+                  onClick={() => { triggerHaptic?.(); resolveRateDropLocally('keep', 'Admin (Caja)'); }}
+                  className="px-2.5 py-1 rounded-lg bg-brand text-white font-black text-[11px] hover:bg-brand-dark cursor-pointer"
+                >
+                  Mantener
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => { triggerHaptic?.(); resolveRateDropLocally('lower', 'Admin (Caja)'); }}
+                className="px-2.5 py-1 rounded-lg bg-white dark:bg-slate-800 border border-emerald-400 text-emerald-700 dark:text-emerald-300 font-black text-[11px] hover:bg-emerald-50 cursor-pointer"
+              >
+                Bajar
+              </button>
+            </div>
+          )}
+        </div>
+      )}
       <BsCongeladoWizardModal
         isOpen={isBsWizardOpen}
         onClose={closeBsCongeladoWizard}
@@ -386,7 +418,7 @@ export default function App() {
 
       <CartProvider>
       <ProductProvider rates={rates}>
-        <GlobalBsCongeladoHandler triggerHaptic={triggerHaptic} />
+        <GlobalBsCongeladoHandler triggerHaptic={triggerHaptic} isAdmin={!isCajero} />
         <DesktopNavRail
           tabs={TABS}
           activeTab={activeTab}

@@ -15,6 +15,16 @@ import { buildStockTransition } from '../utils/inventoryMovementModel';
 import { getFrozenFormats } from '../utils/frozenPrices';
 import { migrateFormatPriceAliases } from '../utils/productPriceMigration';
 import { shouldApplySyncVersion } from '../utils/syncVersionGuard';
+import {
+    RATE_DROP_GUARD_STORAGE_KEY,
+    loadRateDropGuardState,
+    saveRateDropGuardState,
+    evaluateRateDropGuard,
+    applyRateDropDecisionLocal,
+    publishRateDropAlert,
+    closePendingRateDropAlerts,
+    getRateModeLabel,
+} from '../utils/rateDropGuard';
 
 const ProductContext = createContext();
 
@@ -203,13 +213,108 @@ export function ProductProvider({ children, rates }) {
         localStorage.setItem('checkout_mode', mode);
     };
 
-    // effectiveRate según el modo seleccionado
-    const effectiveRate = (() => {
+    // Escudo contra bajada de tasa (Tasa del Día): mantiene el piso al bajar y avisa al Supervisor
+    const [rateDropGuard, setRateDropGuard] = useState(() => loadRateDropGuardState());
+
+    useEffect(() => {
+        const onGuardUpdate = (e) => {
+            if (!e?.detail?.key || e.detail.key === RATE_DROP_GUARD_STORAGE_KEY) {
+                setRateDropGuard(loadRateDropGuardState());
+            }
+        };
+        window.addEventListener('app_storage_update', onGuardUpdate);
+        return () => window.removeEventListener('app_storage_update', onGuardUpdate);
+    }, []);
+
+    // Tasa viva cruda según el modo seleccionado
+    const rawEffectiveRate = (() => {
         if (rateMode === 'euro') return rates?.euro?.price || rates?.bcv?.price || 1;
         if (rateMode === 'usdt') return rates?.usdt?.price || rates?.bcv?.price || 1;
         if (rateMode === 'manual') return parseFloat(customRate) > 0 ? parseFloat(customRate) : (rates?.bcv?.price || 1);
         return rates?.bcv?.price || 1; // 'bcv' (default)
     })();
+
+    // Si estamos en modo automático (bcv/euro/usdt) y hay tasa real (> 1), aplicar escudo de bajada.
+    // Los productos "Siempre BCV" usan rates.bcv.price directo, así que siguen el BCV oficial.
+    const hasLiveAutoRate = rateMode !== 'manual' && rawEffectiveRate > 1;
+    const rateDropEval = useMemo(() => {
+        if (!hasLiveAutoRate) {
+            return {
+                effectiveRate: rawEffectiveRate,
+                nextState: rateMode === 'manual' ? null : rateDropGuard,
+                changed: rateMode === 'manual' && Boolean(rateDropGuard),
+                shouldNotify: false,
+                resumedSync: false,
+                isHolding: false,
+            };
+        }
+        return evaluateRateDropGuard(rateDropGuard, { rateMode, liveRate: rawEffectiveRate });
+    }, [hasLiveAutoRate, rateDropGuard, rateMode, rawEffectiveRate]);
+
+    const effectiveRate = hasLiveAutoRate && rateDropEval.effectiveRate > 0
+        ? rateDropEval.effectiveRate
+        : rawEffectiveRate;
+
+    useEffect(() => {
+        if (!rateDropEval.changed && !rateDropEval.shouldNotify && !rateDropEval.resumedSync) return;
+        const isMonitor = typeof localStorage !== 'undefined' && localStorage.getItem('dj_pairing_mode') === 'monitor';
+        const deviceId = typeof localStorage !== 'undefined' ? (localStorage.getItem('dj_device_id') || '') : '';
+
+        if (rateDropEval.changed) {
+            saveRateDropGuardState(rateDropEval.nextState);
+            setRateDropGuard(rateDropEval.nextState);
+        }
+
+        if (!isMonitor && rateDropEval.shouldNotify && rateDropEval.nextState) {
+            const st = rateDropEval.nextState;
+            showToast(
+                `Tasa ${getRateModeLabel(st.rateMode)} bajó a ${formatBs(st.liveRate)} Bs — precios protegidos en ${formatBs(st.floorRate)} Bs (aviso enviado al Supervisor)`,
+                'warning'
+            );
+            if (deviceId) {
+                publishRateDropAlert({
+                    primaryDeviceId: deviceId,
+                    alertId: st.alertId,
+                    rateMode: st.rateMode,
+                    floorRate: st.floorRate,
+                    liveRate: st.liveRate,
+                    dropBs: st.dropBs,
+                    dropPct: st.dropPct,
+                }).catch(() => {});
+            }
+        }
+
+        if (!isMonitor && rateDropEval.resumedSync && rateDropEval.nextState) {
+            const st = rateDropEval.nextState;
+            showToast(
+                `La tasa volvió a subir a ${formatBs(st.liveRate)} Bs — sincronización retomada automáticamente`,
+                'success'
+            );
+            if (deviceId) {
+                closePendingRateDropAlerts({ primaryDeviceId: deviceId, reason: 'auto_resumed' }).catch(() => {});
+            }
+        }
+    }, [rateDropEval]);
+
+    const resolveRateDropLocally = useCallback((decision, decidedBy = 'Admin (Caja)') => {
+        const current = loadRateDropGuardState();
+        if (!current) return;
+        const next = applyRateDropDecisionLocal({
+            decision,
+            targetRate: decision === 'lower' ? current.liveRate : current.floorRate,
+            decidedBy,
+        });
+        setRateDropGuard(next);
+        const deviceId = typeof localStorage !== 'undefined' ? (localStorage.getItem('dj_device_id') || '') : '';
+        if (deviceId) {
+            closePendingRateDropAlerts({ primaryDeviceId: deviceId, reason: `local_${decision}` }).catch(() => {});
+        }
+        if (decision === 'lower') {
+            showToast(`Tasa bajada a ${formatBs(current.liveRate)} Bs`, 'success');
+        } else {
+            showToast(`Precios mantenidos en ${formatBs(current.floorRate)} Bs hasta que la tasa vuelva a subir`, 'info');
+        }
+    }, []);
     
     // Calcula el COP efectivo. rates.autoCopRate es calculado en useRates basado en TRM y la Brecha USDT/BCV.
     const tasaCop = autoCopEnabled && rates?.autoCopRate?.price 
@@ -852,6 +957,8 @@ export function ProductProvider({ children, rates }) {
         openBsCongeladoWizard,
         closeBsCongeladoWizard,
         restoreShadowBackup,
+        rateDropGuard,
+        resolveRateDropLocally,
     }), [
         products,
         categories,
@@ -877,6 +984,8 @@ export function ProductProvider({ children, rates }) {
         isBsWizardOpen,
         openBsCongeladoWizard,
         closeBsCongeladoWizard,
+        rateDropGuard,
+        resolveRateDropLocally,
     ]);
 
     return (

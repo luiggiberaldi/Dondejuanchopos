@@ -19,6 +19,7 @@ import MonitorKardexTab from '../components/Monitor/MonitorKardexTab';
 import MonitorArticlesTab from '../components/Monitor/MonitorArticlesTab';
 import MonitorHeader from '../components/Monitor/MonitorHeader';
 import PendingDiscountApprovalsBanner from '../components/Monitor/PendingDiscountApprovalsBanner';
+import PendingRateDropBanner from '../components/Monitor/PendingRateDropBanner';
 import MonitorTabs from '../components/Monitor/MonitorTabs';
 import MonitorCierresTab from '../components/Monitor/MonitorCierresTab';
 import MonitorInventarioTab from '../components/Monitor/MonitorInventarioTab';
@@ -810,6 +811,13 @@ export default function OwnerMonitorView({ theme, toggleTheme, triggerHaptic }) 
                 handleAutoRepairPairing={handleAutoRepairPairing}
             >
                 <PendingDiscountApprovalsBanner
+                    primaryDeviceId={pairedDeviceId}
+                    monitorDeviceId={monitorDeviceId}
+                    decidedBy={intercomSenderName}
+                    showToast={showToast}
+                    triggerHaptic={triggerHaptic}
+                />
+                <PendingRateDropBanner
                     primaryDeviceId={pairedDeviceId}
                     monitorDeviceId={monitorDeviceId}
                     decidedBy={intercomSenderName}

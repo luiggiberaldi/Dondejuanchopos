@@ -377,8 +377,41 @@ export function useSupervisorCommands(deviceId) {
                 command.payload?.action !== 'sale_number_claim' &&
                 command.payload?.action !== 'discount_policy_sync' &&
                 command.payload?.action !== 'discount_approval_request' &&
-                command.payload?.action !== 'discount_approval_decision'
+                command.payload?.action !== 'discount_approval_decision' &&
+                command.payload?.action !== 'rate_drop_alert'
             ) {
+                if (command.payload?.action === 'rate_drop_decision') {
+                    try {
+                        const { applyRateDropDecisionLocal, closePendingRateDropAlerts } = await import('../utils/rateDropGuard');
+                        const decision = command.payload?.decision;
+                        const targetRate = command.payload?.targetRate;
+                        const decidedBy = command.payload?.decidedBy || 'Supervisor';
+                        applyRateDropDecisionLocal({ decision, targetRate, decidedBy });
+                        appliedIds.add(command.id);
+                        markApplied(command.id);
+                        await updateCommandStatus(command.id, 'applied');
+                        closePendingRateDropAlerts({ primaryDeviceId: deviceId, reason: `decided_${decision}` }).catch(() => {});
+                        const label = decision === 'lower'
+                            ? `Supervisor bajó la tasa a ${Number(targetRate || 0).toFixed(2)} Bs`
+                            : `Supervisor mantuvo la tasa protegida en ${Number(command.payload?.floorRate || 0).toFixed(2)} Bs`;
+                        showToast(label, decision === 'lower' ? 'success' : 'info');
+                        import('../services/auditService')
+                            .then(({ logEvent }) => logEvent('TASA', 'DECISION_BAJADA_TASA', label, null, {
+                                decision,
+                                targetRate,
+                                floorRate: command.payload?.floorRate,
+                                decidedBy,
+                                commandId: command.id,
+                            }))
+                            .catch(() => {});
+                    } catch (err) {
+                        appliedIds.delete(command.id);
+                        unmarkApplied(command.id);
+                        console.error('[SupervisorCommands] Error al aplicar rate_drop_decision:', err);
+                        await updateCommandStatus(command.id, 'failed', err?.message);
+                    }
+                    return;
+                }
                 if (command.payload?.action === 'update_discount_policy') {
                     try {
                         const { saveDiscountPolicyLocal } = await import('../utils/discountPolicy');
