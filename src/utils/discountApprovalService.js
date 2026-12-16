@@ -14,6 +14,21 @@ function newRequestId() {
 
 const MONITOR_ID_CACHE_PREFIX = 'dj_cached_monitor_id_';
 
+function clearCachedMonitorId(primaryDeviceId) {
+    if (!primaryDeviceId) return;
+    try {
+        localStorage.removeItem(`${MONITOR_ID_CACHE_PREFIX}${primaryDeviceId}`);
+    } catch {
+        // ignore storage errors
+    }
+}
+
+function isRlsPolicyError(error) {
+    if (!error) return false;
+    return String(error.code || '') === '42501'
+        || /row-level security/i.test(String(error.message || ''));
+}
+
 async function resolvePairedMonitorId(primaryDeviceId, client = supabase, { bypassCache = false } = {}) {
     if (!primaryDeviceId || !client) return null;
     const cacheKey = `${MONITOR_ID_CACHE_PREFIX}${primaryDeviceId}`;
@@ -119,12 +134,14 @@ export async function createDiscountApprovalRequest({
         expiresAt,
     };
 
-    // 1) Insertar solicitud en supervisor_commands primero (evita race condition con device_messages)
-    const { data, error } = await client
+    // 1) Insertar solicitud en supervisor_commands primero (evita race condition con device_messages).
+    // Si la caché local tenía un monitor_device_id viejo tras re-emparejar el QR, RLS devuelve
+    // 42501 ("row-level security"): limpiamos caché, releemos device_pairings y reintentamos 1 vez.
+    const insertRequest = (targetMonitorId) => client
         .from('supervisor_commands')
         .insert({
             primary_device_id: primaryDeviceId,
-            monitor_device_id: monitorDeviceId,
+            monitor_device_id: targetMonitorId,
             command_type: 'inventory_update',
             status: 'pending',
             payload,
@@ -132,7 +149,25 @@ export async function createDiscountApprovalRequest({
         .select('id, created_at')
         .single();
 
+    let { data, error } = await insertRequest(monitorDeviceId);
+
+    if (error && isRlsPolicyError(error)) {
+        clearCachedMonitorId(primaryDeviceId);
+        const freshMonitorId = await resolvePairedMonitorId(primaryDeviceId, client, { bypassCache: true });
+        if (freshMonitorId && freshMonitorId !== monitorDeviceId) {
+            const retryRes = await insertRequest(freshMonitorId);
+            data = retryRes.data;
+            error = retryRes.error;
+        }
+    }
+
     if (error) {
+        if (isRlsPolicyError(error)) {
+            return {
+                ok: false,
+                error: 'La vinculación con el celular del Supervisor cambió o expiró. Revincula el QR en Ajustes o aprueba con PIN de Admin abajo.',
+            };
+        }
         return { ok: false, error: error.message || 'No se pudo enviar la solicitud.' };
     }
 
