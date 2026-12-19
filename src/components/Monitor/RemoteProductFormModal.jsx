@@ -1,9 +1,11 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { X, Package, Barcode, Tag, AlertTriangle, Send, Loader2, Camera, Check } from 'lucide-react';
 import { useProductContext } from '../../context/ProductContext';
 import { derivePricingMode } from '../../hooks/useProductForm';
 import PricingModeSelector from '../Products/PricingModeSelector';
 import PricePreviewLine from '../Products/PricePreviewLine';
+import DuplicateProductWarning from '../Products/DuplicateProductWarning';
+import { findPotentialDuplicateProducts } from '../../utils/productDuplicateDetector';
 import { calcUsdFromBs } from '../../utils/calculatorUtils';
 // EGRESS RC1: subir imagen a Storage antes de enviar el payload al supervisor_commands.
 import { uploadProductImage, isStorageImageUrl } from '../../utils/imageUpload';
@@ -44,12 +46,22 @@ function productToForm(p) {
 const inputCls = 'w-full bg-slate-50 dark:bg-slate-800/80 p-3 rounded-2xl font-bold text-sm text-slate-800 dark:text-white outline-none border border-slate-200 dark:border-slate-700 focus:ring-2 focus:ring-brand/40 shadow-xs transition-all';
 const labelCls = 'text-xs font-black text-slate-600 dark:text-slate-300 ml-1 mb-1 block uppercase tracking-wider';
 
-export default function RemoteProductFormModal({ isOpen, onClose, editingProduct, onSubmit, effectiveRate, bcvRate }) {
-    const { categories } = useProductContext();
+export default function RemoteProductFormModal({ isOpen, onClose, editingProduct, onSubmit, onSelectExisting, effectiveRate, bcvRate }) {
+    const { categories, products } = useProductContext();
     const [form, setForm] = useState(EMPTY);
     const [bsInputs, setBsInputs] = useState({ unit: '', box: '', halfBox: '' });
     const [sending, setSending] = useState(false);
+    const [needsDuplicateConfirm, setNeedsDuplicateConfirm] = useState(false);
     const fileInputRef = useRef(null);
+
+    const duplicateCheck = useMemo(() => {
+        if (editingProduct) return { exact: null, matches: [], hasWarning: false };
+        return findPotentialDuplicateProducts(form.name, products);
+    }, [editingProduct, form.name, products]);
+
+    useEffect(() => {
+        setNeedsDuplicateConfirm(false);
+    }, [form.name, isOpen, editingProduct]);
 
     useEffect(() => {
         if (isOpen) {
@@ -171,8 +183,19 @@ export default function RemoteProductFormModal({ isOpen, onClose, editingProduct
         && (!form.sellByBox || parseInt(form.boxUnits, 10) > 0)
         && (!form.sellByHalfBox || parseInt(form.halfBoxUnits, 10) > 0);
 
-    const handleSubmit = async () => {
+    const handleSubmit = async (forceCreateDuplicate = false) => {
         if (!canSave || sending) return;
+        if (!editingProduct && duplicateCheck.hasWarning && !forceCreateDuplicate) {
+            setNeedsDuplicateConfirm(true);
+            showToast(
+                duplicateCheck.exact
+                    ? 'Ya existe un producto con ese nombre. Confirma si deseas crearlo igual.'
+                    : 'Hay productos muy parecidos. Revisa y confirma si deseas crearlo igual.',
+                'warning'
+            );
+            return;
+        }
+        setNeedsDuplicateConfirm(false);
         setSending(true);
         try {
             const mode = form.pricingMode;
@@ -408,6 +431,16 @@ export default function RemoteProductFormModal({ isOpen, onClose, editingProduct
                         <div>
                             <label className={labelCls}>Nombre del Producto</label>
                             <input value={form.name} onChange={set('name')} placeholder="Ej: Cheekesitos Pequeño" className={inputCls} />
+                            {!editingProduct && duplicateCheck.hasWarning && (
+                                <DuplicateProductWarning
+                                    exact={duplicateCheck.exact}
+                                    matches={duplicateCheck.matches}
+                                    needsConfirmation={needsDuplicateConfirm}
+                                    onConfirmCreate={() => handleSubmit(true)}
+                                    onCancelConfirm={() => setNeedsDuplicateConfirm(false)}
+                                    onSelectExisting={onSelectExisting}
+                                />
+                            )}
                         </div>
                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                             <div>

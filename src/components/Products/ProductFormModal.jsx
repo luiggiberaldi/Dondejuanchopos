@@ -1,8 +1,11 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { ChevronDown, ChevronUp, Clock, Plus, Minus, ShoppingBag, CreditCard, ArrowUpRight } from 'lucide-react';
 import { Modal } from '../Modal';
 import ProductFormQuick from './ProductFormQuick';
 import ProductFormWizard from './ProductFormWizard';
+import DuplicateProductWarning from './DuplicateProductWarning';
+import { findPotentialDuplicateProducts } from '../../utils/productDuplicateDetector';
+import { showToast } from '../Toast';
 import { CurrencyService } from '../../services/CurrencyService';
 import { mulR, divR, round2 } from '../../utils/dinero';
 import { useProductContext } from '../../context/ProductContext';
@@ -57,10 +60,35 @@ export default function ProductFormModal({
     productMovements,
     onOpenCategoryManager
 }) {
-    const { rates } = useProductContext();
+    const { rates, products } = useProductContext();
     const [formMode, setFormMode] = useState('quick'); // 'quick' o 'wizard'
     const [wizardStep, setWizardStep] = useState(1);
     const [showMovements, setShowMovements] = useState(false);
+    const [needsDuplicateConfirm, setNeedsDuplicateConfirm] = useState(false);
+
+    const duplicateCheck = useMemo(() => {
+        if (isEditing) return { exact: null, matches: [], hasWarning: false };
+        return findPotentialDuplicateProducts(name, products);
+    }, [isEditing, name, products]);
+
+    useEffect(() => {
+        setNeedsDuplicateConfirm(false);
+    }, [name, isOpen, isEditing]);
+
+    const handleSaveWithDuplicateGuard = (forceCreateDuplicate = false) => {
+        if (!isEditing && duplicateCheck.hasWarning && !forceCreateDuplicate) {
+            setNeedsDuplicateConfirm(true);
+            showToast(
+                duplicateCheck.exact
+                    ? 'Ya existe un producto con ese nombre. Confirma si deseas crearlo igual.'
+                    : 'Hay productos muy parecidos. Revisa y confirma si deseas crearlo igual.',
+                'warning'
+            );
+            return;
+        }
+        setNeedsDuplicateConfirm(false);
+        handleSave();
+    };
 
     // Toggle estados de Auto-Tasa (independientes por formato)
     const [autoCalcUnit, setAutoCalcUnit] = useState(false);
@@ -503,6 +531,17 @@ export default function ProductFormModal({
                     <ProductFormWizard wizardStep={wizardStep} {...commonProps} />
                 )}
 
+                {/* AVISO ANTIDUPLICACIÓN (solo al crear) */}
+                {!isEditing && duplicateCheck.hasWarning && (
+                    <DuplicateProductWarning
+                        exact={duplicateCheck.exact}
+                        matches={duplicateCheck.matches}
+                        needsConfirmation={needsDuplicateConfirm}
+                        onConfirmCreate={() => handleSaveWithDuplicateGuard(true)}
+                        onCancelConfirm={() => setNeedsDuplicateConfirm(false)}
+                    />
+                )}
+
                 {/* KARDEX LITE: Movimientos Recientes (Solo al editar) */}
                 {isEditing && productMovements && (
                     <div className="border border-slate-200 dark:border-slate-700 rounded-xl overflow-hidden mt-4">
@@ -572,7 +611,7 @@ export default function ProductFormModal({
                 {/* BOTONES DE ACCIÓN / NAVEGACIÓN */}
                 {formMode === 'quick' ? (
                     <button 
-                        onClick={handleSave} 
+                        onClick={() => handleSaveWithDuplicateGuard(false)} 
                         className="w-full bg-emerald-500 hover:bg-emerald-600 text-white py-4 rounded-2xl font-black uppercase tracking-wider shadow-lg shadow-emerald-500/20 active:scale-95 transition-all text-sm cursor-pointer"
                     >
                         {isEditing ? "Actualizar Producto" : "Guardar Producto"}
@@ -600,7 +639,7 @@ export default function ProductFormModal({
                         ) : (
                             <button
                                 type="button"
-                                onClick={handleSave}
+                                onClick={() => handleSaveWithDuplicateGuard(false)}
                                 className="flex-[2] py-4 rounded-2xl font-black bg-emerald-650 hover:bg-emerald-700 text-white active:scale-95 transition-all text-sm shadow-lg shadow-emerald-650/25 cursor-pointer"
                             >
                                 Guardar Producto
