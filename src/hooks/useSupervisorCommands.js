@@ -385,6 +385,52 @@ export function useSupervisorCommands(deviceId) {
                 command.payload?.action !== 'discount_approval_decision' &&
                 command.payload?.action !== 'rate_drop_alert'
             ) {
+                if (command.payload?.action === 'force_reload') {
+                    try {
+                        // Respetar carrito activo salvo que se envíe force: true
+                        if (command.payload?.force !== true) {
+                            const { storageService } = await import('../utils/storageService');
+                            const pendingCart = await storageService.getItem('bodega_pending_cart_v1', null);
+                            const cartItems = Array.isArray(pendingCart)
+                                ? pendingCart
+                                : (Array.isArray(pendingCart?.items) ? pendingCart.items : []);
+                            if (cartItems.length > 0) {
+                                console.info('[SupervisorCommands] force_reload diferido: hay un carrito activo en caja.');
+                                return; // Queda pending hasta que termine el cobro
+                            }
+                        }
+
+                        // Marcar ANTES de recargar para jamás entrar en bucle de reinicio
+                        appliedIds.add(command.id);
+                        markApplied(command.id);
+                        await updateCommandStatus(command.id, 'applied');
+                        await flushCloudProductsSync().catch(() => {});
+
+                        // Forzar búsqueda de nuevo Service Worker antes del reload
+                        if (typeof navigator !== 'undefined' && navigator.serviceWorker?.getRegistrations) {
+                            try {
+                                const regs = await navigator.serviceWorker.getRegistrations();
+                                await Promise.allSettled(regs.map(r => r.update()));
+                            } catch { /* best-effort */ }
+                        }
+
+                        try {
+                            showToast(command.payload?.reason || 'Actualizando y reiniciando caja...', 'info');
+                        } catch { /* best-effort */ }
+
+                        setTimeout(() => {
+                            if (typeof window !== 'undefined' && window.location?.reload) {
+                                window.location.reload();
+                            }
+                        }, 600);
+                    } catch (err) {
+                        appliedIds.delete(command.id);
+                        unmarkApplied(command.id);
+                        console.error('[SupervisorCommands] Error al ejecutar force_reload:', err);
+                        await updateCommandStatus(command.id, 'failed', err?.message);
+                    }
+                    return;
+                }
                 if (command.payload?.action === 'rate_drop_decision') {
                     let appliedLocally = false;
                     try {

@@ -212,6 +212,7 @@ export function useSupervisorCommandQueue({
     const INTERNAL_PROTOCOL_ACTIONS = new Set([
         'sale_number_claim',
         'instance_gate',
+        'force_reload',
         'discount_policy_sync',
         'discount_approval_request',
         'discount_approval_decision',
