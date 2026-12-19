@@ -48,16 +48,19 @@ if (recoveryLabRequested) {
     checkUpdates();
     setInterval(checkUpdates, 180000);
     window.addEventListener('focus', checkUpdates);
+    window.addEventListener('online', checkUpdates);
 
-    let refreshing = false;
+    // En lugar de recargar abruptamente en medio de una venta, avisar al cajero/supervisor
+    // con el banner `PwaUpdateBanner` para que pulse "Actualizar" cuando esté libre.
+    const hadControllerAtBoot = Boolean(navigator.serviceWorker.controller);
     navigator.serviceWorker.addEventListener('controllerchange', () => {
-      if (refreshing) return;
+      if (!hadControllerAtBoot) return; // primera instalación del SW, no es actualización
       if (isLoopDetected()) {
-        console.warn('[ServiceWorker] Reload cancelado por ReloadGuard.');
+        console.warn('[ServiceWorker] Aviso de actualización pausado por ReloadGuard.');
         return;
       }
-      refreshing = true;
-      window.location.reload();
+      window.__djPwaUpdateAvailable = true;
+      window.dispatchEvent(new CustomEvent('pwa_update_available'));
     });
   }
 

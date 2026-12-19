@@ -3,6 +3,7 @@ import App from './App.jsx';
 import ResetPasswordView from './views/ResetPasswordView.jsx';
 import { ToastProvider } from './components/Toast.jsx';
 import { SecurityProvider } from './hooks/useSecurity.jsx';
+import PwaUpdateBanner from './components/PwaUpdateBanner.jsx';
 import { isLoopDetected, clearReloadGuard } from './utils/reloadGuard.js';
 
 function attachWheelGuard() {
@@ -73,6 +74,7 @@ export default function NormalAppRoot() {
             <ToastProvider>
                 <SecurityProvider>
                     <React.Suspense fallback={<div className="min-h-screen bg-slate-50 p-6 text-center text-slate-500">Cargando aplicación...</div>}>
+                        <PwaUpdateBanner />
                         <AppRouter />
                     </React.Suspense>
                 </SecurityProvider>
