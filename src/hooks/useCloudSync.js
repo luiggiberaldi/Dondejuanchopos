@@ -50,15 +50,15 @@ const SYNC_KEYS = [...new Set([...IDB_KEYS, ...LS_KEYS, 'bodega_rate_mode', 'bod
 // LOCAL_KEYS determina qué se guarda como collection='local' en sync_documents
 const LOCAL_KEYS = [...new Set([...LS_KEYS, 'bodega_rate_mode', 'bodega_users_catalog_v1'])].filter(k => !CLOUD_SYNC_EXCLUDE.includes(k));
 
-/** Hash ligero para detectar cambios sin comparar objetos enteros (mismo patrón que useAutoBackup.js) */
+/** Hash completo FNV-1a 32-bit para detectar cualquier cambio, incluso ediciones del mismo largo */
 function quickHash(value) {
     const str = typeof value === 'string' ? value : (JSON.stringify(value) ?? '');
     const len = str.length;
     if (len === 0) return '0_0';
-    let h = 0;
-    const step = Math.max(1, Math.floor(len / 5000));
-    for (let i = 0; i < len; i += step) {
-        h = Math.imul(31, h) + str.charCodeAt(i) | 0;
+    let h = 0x811c9dc5;
+    for (let i = 0; i < len; i++) {
+        h ^= str.charCodeAt(i);
+        h = Math.imul(h, 0x01000193);
     }
     return `${len}_${h >>> 0}`;
 }
@@ -258,9 +258,19 @@ function _debouncePush(key, value) {
     const deviceId = _currentDeviceId || localStorage.getItem('dj_device_id');
     const generation = cloudSyncGeneration;
     const delay = HEAVY_KEYS.includes(key) ? DEBOUNCE_HEAVY_MS : DEBOUNCE_LIGHT_MS;
-    pendingPush[key] = setTimeout(() => {
+    pendingPush[key] = setTimeout(async () => {
         delete pendingPush[key];
-        if (isCurrentPosIdentity(deviceId, generation)) pushCloudSync(key, value).catch(() => {});
+        if (!isCurrentPosIdentity(deviceId, generation)) return;
+        // Releer el valor fresco de IndexedDB para evitar empujar un snapshot stale
+        // si ocurrió otra escritura directa (ej. localStore/comando remoto) durante el debounce.
+        let payloadToPush = value;
+        if (!LOCAL_KEYS.includes(key)) {
+            try {
+                const fresh = await localStore.getItem(key);
+                if (fresh !== null && fresh !== undefined) payloadToPush = fresh;
+            } catch { /* fallback al valor capturado */ }
+        }
+        if (isCurrentPosIdentity(deviceId, generation)) pushCloudSync(key, payloadToPush).catch(() => {});
     }, delay);
 }
 
@@ -343,6 +353,23 @@ const pushCloudSyncNow = async (
     // SEC-002: jamás empujar `abasto-auth-storage` aunque accidentalmente lo pidan.
     if (key === 'abasto-auth-storage') return { ok: false, reason: 'not_active', retryable: false };
 
+    // FASE 3A (extensión a CloudSync): si existe un `instance_gate` registrado para
+    // este device_id, solo la instancia primaria autorizada puede escribir en
+    // `sync_documents`. Evita que un navegador/dispositivo fantasma con el mismo
+    // device_id pise `bodega_products_v1` u otros documentos en la nube.
+    // Fail-open si no hay gate o si la consulta falla (caché de 60s).
+    if (typeof supabaseCloud?.from === 'function') {
+        try {
+            const { getInstanceId, readGate, canProcessCommands } = await import('../utils/instanceFingerprint');
+            const gate = await readGate(activeDeviceId, supabaseCloud);
+            const decision = canProcessCommands(gate, getInstanceId());
+            if (!decision.allowed) {
+                console.warn(`[CloudSync] Push bloqueado (${key}): ${decision.reason}`);
+                return { ok: false, reason: 'not_primary_instance', retryable: false };
+            }
+        } catch { /* fail-open: no bloquear sync si el gate no está disponible */ }
+    }
+
     if (PAYLOAD_TRANSFORM_VERSIONS[key] && !forceUnconditional && Array.isArray(value) && hasSuccessfulSourcePush(key, value)) {
         const uploadedCierreIds = key === 'bodega_sales_v1'
             ? notifySalesPushConfirmed(activeDeviceId, value, { deferSignalFlush, collectCierreIds })
@@ -379,6 +406,7 @@ const pushCloudSyncNow = async (
     let deltaUploadedRecords = null;
     let deltaConfirmedCierreIds = null;
     let loadedSalesFingerprints = null;
+    let salesMergeVetoed = false;
 
     if (
         key === 'bodega_sales_v1'
@@ -394,6 +422,19 @@ const pushCloudSyncNow = async (
         const deltaPlan = extractSalesDelta(sourceSalesPayload, loadedSalesFingerprints, {
             expectedCierreId,
         });
+
+        if (deltaPlan.mode === 'unchanged') {
+            const uploadedCierreIds = notifySalesPushConfirmed(activeDeviceId, sourceSalesPayload, {
+                deferSignalFlush,
+                collectCierreIds,
+            });
+            return {
+                ok: true,
+                reason: 'unchanged',
+                retryable: false,
+                ...(uploadedCierreIds !== undefined ? { uploadedCierreIds } : {}),
+            };
+        }
 
         if (deltaPlan.mode === 'delta' && Array.isArray(deltaPlan.records) && deltaPlan.records.length > 0) {
             try {
@@ -517,6 +558,7 @@ const pushCloudSyncNow = async (
         );
         if (strategy === 'union-merge') {
             if (vetoed) {
+                salesMergeVetoed = true;
                 console.warn(`[SALES PUSH MERGE] Vetado: ${reason}. Se sube la referencia cloud intacta.`);
             }
             payloadToUpload = mergedSales;
@@ -652,7 +694,8 @@ const pushCloudSyncNow = async (
         }
 
         // Actualizar mapa de huellas delta solo tras confirmación real del servidor
-        if (key === 'bodega_sales_v1' && Array.isArray(sourceSalesPayload)) {
+        // Si el merge fue vetado, NO marcar el snapshot local como sincronizado.
+        if (key === 'bodega_sales_v1' && Array.isArray(sourceSalesPayload) && !salesMergeVetoed) {
             if (deltaSucceeded && Array.isArray(deltaUploadedRecords)) {
                 const updatedMap = mergeSyncedFingerprints(loadedSalesFingerprints, deltaUploadedRecords);
                 await persistSalesFingerprints(activeDeviceId, updatedMap);
@@ -666,9 +709,13 @@ const pushCloudSyncNow = async (
         // D1: `pushCloudSync` es el ÚNICO punto que escribe el hash de egress.
         // Los llamadores NO deben escribirlo: si lo hacen, una subida fallida
         // queda marcada como completada y esa clave no se reintenta nunca más.
-        localStorage.setItem(hashKey, currentHash);
-        if (PAYLOAD_TRANSFORM_VERSIONS[key] && Array.isArray(value)) {
-            localStorage.setItem(LAST_SOURCE_PUSH_HASH_PREFIX + key, sourcePushHash(key, value));
+        // Si el merge de ventas fue vetado, no envenenar el hash del snapshot local
+        // para permitir reintentos reales en vez de confirmar falsamente `unchanged`.
+        if (!salesMergeVetoed) {
+            localStorage.setItem(hashKey, currentHash);
+            if (PAYLOAD_TRANSFORM_VERSIONS[key] && Array.isArray(value)) {
+                localStorage.setItem(LAST_SOURCE_PUSH_HASH_PREFIX + key, sourcePushHash(key, value));
+            }
         }
 
         let uploadedCierreIds;
@@ -732,6 +779,9 @@ export const pushCloudSyncDetailed = (key, value, forceUnconditional = false, op
  * de una nueva y devolver el catálogo anterior al monitor.
  */
 export const pushCloudSync = async (key, value, forceUnconditional = false) => {
+    // Cancelar cualquier push debounced previo de esta misma clave para evitar que
+    // un snapshot viejo dispare después de este push más reciente y pise la nube.
+    cancelPendingPush(key);
     const ownController = new AbortController();
     let bucket = activeOrdinaryPushControllers.get(key);
     if (!bucket) {
@@ -746,7 +796,9 @@ export const pushCloudSync = async (key, value, forceUnconditional = false) => {
         return result.ok === true;
     } finally {
         bucket.delete(ownController);
-        if (bucket.size === 0) activeOrdinaryPushControllers.delete(key);
+        if (bucket.size === 0 && activeOrdinaryPushControllers.get(key) === bucket) {
+            activeOrdinaryPushControllers.delete(key);
+        }
     }
 };
 
@@ -912,10 +964,9 @@ export const forceSyncAllPOSData = async (overrideDeviceId, forceUnconditional =
             if (CLOUD_SYNC_EXCLUDE.includes(key)) continue;
             const val = localStorage.getItem(key);
             if (val !== null) {
-                const hashKey = LAST_PUSH_HASH_PREFIX + key;
-                if (!forceUnconditional && hasSuccessfulSourcePush(key, val)) continue;
                 let parsed = val;
                 try { parsed = JSON.parse(val); } catch {}
+                if (!forceUnconditional && hasSuccessfulSourcePush(key, parsed)) continue;
                 // D1: el hash lo escribe pushCloudSync solo si el upsert tuvo éxito.
                 const pushed = await pushCloudSync(key, parsed, forceUnconditional);
                 allSucceeded = pushed && allSucceeded;
@@ -1262,16 +1313,16 @@ export function useCloudSync(deviceId) {
                         continue;
                     }
 
-                    if (hasSuccessfulSourcePush(key, localVal)) {
+                    let parsed = localVal;
+                    try { parsed = JSON.parse(localVal); } catch {}
+                    if (hasSuccessfulSourcePush(key, parsed)) {
                         periodicCleanKeys.add(key);
                         continue;
                     }
 
-                    let parsed = localVal;
-                    try { parsed = JSON.parse(localVal); } catch {}
                     // D1: el hash lo escribe pushCloudSync solo si el upsert tuvo éxito.
-                    await pushCloudSync(key, parsed);
-                    if (hasSuccessfulSourcePush(key, localVal)) {
+                    const pushed = await pushCloudSync(key, parsed);
+                    if (pushed !== false && hasSuccessfulSourcePush(key, parsed)) {
                         periodicCleanKeys.add(key);
                     }
                 }

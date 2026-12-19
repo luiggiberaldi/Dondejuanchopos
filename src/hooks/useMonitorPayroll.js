@@ -1,7 +1,8 @@
-import { useState, useCallback } from 'react';
+import { useState, useCallback, useRef } from 'react';
 import { showToast } from '../components/Toast';
 import { fetchRemoteEmployeePayrollDetail } from '../services/remoteAuditService';
 import { createSupervisorCommandId } from '../utils/supervisorCommandModel';
+import { sumR, subR, round2 } from '../utils/dinero';
 
 /**
  * Lógica de Nómina y Consumos del Monitor de Supervisión:
@@ -24,6 +25,8 @@ export function useMonitorPayroll({
     const [confirmVoidConsumptionTarget, setConfirmVoidConsumptionTarget] = useState(null);
     const [voidingConsumption, setVoidingConsumption] = useState(false);
     const [deleteEmployeeTarget, setDeleteEmployeeTarget] = useState(null);
+    const savingEmployeeRef = useRef(false);
+    const deletingEmployeeRef = useRef(false);
 
     const handlePayrollDetail = useCallback(async (employee) => {
         const periodId = payrollProjection?.periodo?.id || payrollProjection?.periodo?.periodoId || 'actual';
@@ -101,9 +104,9 @@ export function useMonitorPayroll({
                     if (!prev) return prev;
                     const nextConsumptions = (prev.consumptions || []).map(c => c.id === consumption.id ? { ...c, status: 'VOIDED' } : c);
                     const activeCons = nextConsumptions.filter(c => c.status !== 'VOIDED');
-                    const newTotalConsumos = activeCons.reduce((sum, c) => sum + Number(c.totalUsd || 0), 0);
+                    const newTotalConsumos = round2(activeCons.reduce((sum, c) => sumR(sum, Number(c.totalUsd || 0)), 0));
                     const baseSalary = Number(prev.employee?.salarioSemanalUsd || 0);
-                    const newNeto = Math.max(0, baseSalary - newTotalConsumos);
+                    const newNeto = Math.max(0, round2(subR(baseSalary, newTotalConsumos)));
 
                     return {
                         ...prev,
@@ -128,72 +131,82 @@ export function useMonitorPayroll({
     };
 
     const handleSaveRemoteEmployee = async (employeeData) => {
-        const commandId = createSupervisorCommandId();
-        const monitorDeviceId = localStorage.getItem('dj_device_id') || 'monitor_web';
-        if (supabaseCloud && pairedDeviceId) {
-            const { error } = await supabaseCloud
-                .from('supervisor_commands')
-                .insert({
-                    id: commandId,
-                    primary_device_id: pairedDeviceId,
-                    monitor_device_id: monitorDeviceId,
-                    command_type: 'inventory_update',
-                    payload: {
-                        action: 'save_employee',
-                        commandId,
-                        employee: employeeData,
-                        supervisorId: supervisorUser?.id || null,
-                        supervisorName: supervisorUser?.nombre || supervisorUser?.usuario || 'Supervisor',
-                        supervisorRole: supervisorUser?.rol || 'SUPERVISOR',
-                    },
-                    status: 'pending'
-                });
+        if (savingEmployeeRef.current) return false;
+        savingEmployeeRef.current = true;
+        try {
+            const commandId = createSupervisorCommandId();
+            const monitorDeviceId = localStorage.getItem('dj_device_id') || 'monitor_web';
+            if (supabaseCloud && pairedDeviceId) {
+                const { error } = await supabaseCloud
+                    .from('supervisor_commands')
+                    .insert({
+                        id: commandId,
+                        primary_device_id: pairedDeviceId,
+                        monitor_device_id: monitorDeviceId,
+                        command_type: 'inventory_update',
+                        payload: {
+                            action: 'save_employee',
+                            commandId,
+                            employee: employeeData,
+                            supervisorId: supervisorUser?.id || null,
+                            supervisorName: supervisorUser?.nombre || supervisorUser?.usuario || 'Supervisor',
+                            supervisorRole: supervisorUser?.rol || 'SUPERVISOR',
+                        },
+                        status: 'pending'
+                    });
 
-            if (error) throw error;
-            showToast(editingEmployee ? 'Empleado actualizado y comando enviado a la caja' : 'Empleado creado y comando enviado a la caja', 'success');
+                if (error) throw error;
+                showToast(editingEmployee ? 'Empleado actualizado y comando enviado a la caja' : 'Empleado creado y comando enviado a la caja', 'success');
 
-            // Actualización optimista de la lista y proyección de nómina
-            setPayrollProjection(prev => {
-                const currentEmps = Array.isArray(prev?.employees) ? [...prev.employees] : [];
-                const idx = currentEmps.findIndex(e => e.employeeId === employeeData.id || e.id === employeeData.id);
-                const summaryEntry = {
-                    employeeId: employeeData.id,
-                    employeeNombre: employeeData.nombre,
-                    cargo: employeeData.cargo,
-                    salarioSemanalUsd: employeeData.salarioSemanalUsd,
-                    limiteConsumoPorc: employeeData.limiteConsumoPorc,
-                    totalConsumosUsd: idx >= 0 ? (currentEmps[idx].totalConsumosUsd || 0) : 0,
-                    netoAPagarUsd: idx >= 0 ? Math.max(0, employeeData.salarioSemanalUsd - (currentEmps[idx].totalConsumosUsd || 0)) : employeeData.salarioSemanalUsd,
-                    porcentajeConsumido: idx >= 0 ? (currentEmps[idx].porcentajeConsumido || 0) : 0,
-                    settled: idx >= 0 ? currentEmps[idx].settled : false,
-                    settlementId: idx >= 0 ? currentEmps[idx].settlementId : null,
-                };
-                if (idx >= 0) {
-                    currentEmps[idx] = { ...currentEmps[idx], ...summaryEntry };
-                } else {
-                    currentEmps.push(summaryEntry);
-                }
-                const totalNomina = currentEmps.reduce((acc, e) => acc + Number(e.salarioSemanalUsd || 0), 0);
-                const totalCons = currentEmps.reduce((acc, e) => acc + Number(e.totalConsumosUsd || 0), 0);
-                const totalNeto = currentEmps.reduce((acc, e) => acc + Number(e.netoAPagarUsd || 0), 0);
-                return {
-                    ...(prev || {}),
-                    periodo: prev?.periodo || { id: 'actual', status: 'OPEN' },
-                    employees: currentEmps,
-                    totals: {
-                        nominaTotalUsd: totalNomina,
-                        consumosTotalUsd: totalCons,
-                        netoTotalUsd: totalNeto,
-                        employeesCount: currentEmps.length,
+                // Actualización optimista de la lista y proyección de nómina
+                setPayrollProjection(prev => {
+                    const currentEmps = Array.isArray(prev?.employees) ? [...prev.employees] : [];
+                    const idx = currentEmps.findIndex(e => e.employeeId === employeeData.id || e.id === employeeData.id);
+                    const prevCons = idx >= 0 ? Number(currentEmps[idx].totalConsumosUsd || 0) : 0;
+                    const summaryEntry = {
+                        employeeId: employeeData.id,
+                        employeeNombre: employeeData.nombre,
+                        cargo: employeeData.cargo,
+                        salarioSemanalUsd: employeeData.salarioSemanalUsd,
+                        limiteConsumoPorc: employeeData.limiteConsumoPorc,
+                        totalConsumosUsd: prevCons,
+                        netoAPagarUsd: idx >= 0 ? Math.max(0, round2(subR(Number(employeeData.salarioSemanalUsd || 0), prevCons))) : round2(Number(employeeData.salarioSemanalUsd || 0)),
+                        porcentajeConsumido: idx >= 0 ? (currentEmps[idx].porcentajeConsumido || 0) : 0,
+                        settled: idx >= 0 ? currentEmps[idx].settled : false,
+                        settlementId: idx >= 0 ? currentEmps[idx].settlementId : null,
+                    };
+                    if (idx >= 0) {
+                        currentEmps[idx] = { ...currentEmps[idx], ...summaryEntry };
+                    } else {
+                        currentEmps.push(summaryEntry);
                     }
-                };
-            });
-            setShowCreateEmployeeModal(false);
-            setEditingEmployee(null);
-            return true;
-        } else {
-            showToast('Sin conexión con la caja principal', 'error');
+                    const totalNomina = round2(currentEmps.reduce((acc, e) => sumR(acc, Number(e.salarioSemanalUsd || 0)), 0));
+                    const totalCons = round2(currentEmps.reduce((acc, e) => sumR(acc, Number(e.totalConsumosUsd || 0)), 0));
+                    const totalNeto = round2(currentEmps.reduce((acc, e) => sumR(acc, Number(e.netoAPagarUsd || 0)), 0));
+                    return {
+                        ...(prev || {}),
+                        periodo: prev?.periodo || { id: 'actual', status: 'OPEN' },
+                        employees: currentEmps,
+                        totals: {
+                            nominaTotalUsd: totalNomina,
+                            consumosTotalUsd: totalCons,
+                            netoTotalUsd: totalNeto,
+                            employeesCount: currentEmps.length,
+                        }
+                    };
+                });
+                setShowCreateEmployeeModal(false);
+                setEditingEmployee(null);
+                return true;
+            } else {
+                showToast('Sin conexión con la caja principal', 'error');
+                return false;
+            }
+        } catch (err) {
+            showToast(err?.message || 'No se pudo guardar el empleado', 'error');
             return false;
+        } finally {
+            savingEmployeeRef.current = false;
         }
     };
 
@@ -206,14 +219,15 @@ export function useMonitorPayroll({
 
     const executeDeleteRemoteEmployee = async () => {
         const employee = deleteEmployeeTarget;
-        if (!employee) return;
+        if (!employee || deletingEmployeeRef.current) return;
+        deletingEmployeeRef.current = true;
         const employeeName = employee.employeeNombre || employee.nombre || 'este empleado';
         const empId = employee.employeeId || employee.id;
 
         const commandId = createSupervisorCommandId();
         const monitorDeviceId = localStorage.getItem('dj_device_id') || 'monitor_web';
-        if (supabaseCloud && pairedDeviceId) {
-            try {
+        try {
+            if (supabaseCloud && pairedDeviceId) {
                 const { error } = await supabaseCloud
                     .from('supervisor_commands')
                     .insert({
@@ -241,9 +255,9 @@ export function useMonitorPayroll({
                     const currentEmps = Array.isArray(prev?.employees)
                         ? prev.employees.filter(e => String(e.employeeId || e.id) !== String(empId))
                         : [];
-                    const totalNomina = currentEmps.reduce((acc, e) => acc + Number(e.salarioSemanalUsd || 0), 0);
-                    const totalCons = currentEmps.reduce((acc, e) => acc + Number(e.totalConsumosUsd || 0), 0);
-                    const totalNeto = currentEmps.reduce((acc, e) => acc + Number(e.netoAPagarUsd || 0), 0);
+                    const totalNomina = round2(currentEmps.reduce((acc, e) => sumR(acc, Number(e.salarioSemanalUsd || 0)), 0));
+                    const totalCons = round2(currentEmps.reduce((acc, e) => sumR(acc, Number(e.totalConsumosUsd || 0)), 0));
+                    const totalNeto = round2(currentEmps.reduce((acc, e) => sumR(acc, Number(e.netoAPagarUsd || 0)), 0));
                     return {
                         ...(prev || {}),
                         employees: currentEmps,
@@ -256,11 +270,13 @@ export function useMonitorPayroll({
                     };
                 });
                 setDeleteEmployeeTarget(null);
-            } catch (err) {
-                showToast(err?.message || 'No se pudo eliminar el empleado', 'error');
+            } else {
+                showToast('Sin conexión con la caja principal', 'error');
             }
-        } else {
-            showToast('Sin conexión con la caja principal', 'error');
+        } catch (err) {
+            showToast(err?.message || 'No se pudo eliminar el empleado', 'error');
+        } finally {
+            deletingEmployeeRef.current = false;
         }
     };
 

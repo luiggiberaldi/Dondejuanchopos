@@ -32,7 +32,7 @@ const INSTANCE_ID_KEY = 'dj_instance_id';
 const GATE_ACTION = 'instance_gate';
 const GATE_TTL_MS = 60 * 1000;
 
-let _cachedGate = { value: null, ts: 0 };
+const _cachedGates = new Map(); // deviceId -> { value, ts }
 
 /** ID persistente de ESTA instancia de navegador. */
 export function getInstanceId() {
@@ -61,14 +61,19 @@ export function hasServiceWorker() {
 /**
  * Lee el anuncio de gate más reciente para este device.
  * null = no registrado aún (fail-open aguas abajo).
+ * Cacheado por `deviceId` (incluyendo `null`); ante un fallo transitorio de red
+ * conserva el último gate conocido para ese dispositivo en lugar de abrir paso
+ * a una instancia fantasma.
  * @param {string} deviceId
  * @param {object} [client] - cliente Supabase inyectable (tests).
  */
 export async function readGate(deviceId, client) {
+    const cacheKey = String(deviceId || '');
+    const cached = _cachedGates.get(cacheKey);
     try {
         const now = Date.now();
-        if (_cachedGate.value !== null && now - _cachedGate.ts < GATE_TTL_MS) {
-            return _cachedGate.value;
+        if (cached && now - cached.ts < GATE_TTL_MS) {
+            return cached.value;
         }
         // El anuncio vive como fila applied (jamás pending) → ningún dispositivo
         // la consume como comando; todas la leen como dato.
@@ -84,16 +89,18 @@ export async function readGate(deviceId, client) {
             .limit(1);
         if (error) throw error;
         const payload = data?.[0]?.payload || null;
-        _cachedGate = { value: payload, ts: Date.now() };
+        _cachedGates.set(cacheKey, { value: payload, ts: Date.now() });
         return payload;
     } catch {
-        return null;
+        // Si ya sabíamos cuál es la instancia primaria, conservar ese gate ante
+        // un error transitorio de red/Supabase (no abrir a instancias fantasma).
+        return cached ? cached.value : null;
     }
 }
 
 /** Invalida la caché del gate (tests). */
 export function resetGateCacheForTests() {
-    _cachedGate = { value: null, ts: 0 };
+    _cachedGates.clear();
 }
 
 /**

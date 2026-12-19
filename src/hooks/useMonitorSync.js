@@ -239,9 +239,14 @@ export function useMonitorSync(pairedDeviceId) {
                         : docId === 'bodega_use_auto_rate'
                             ? desired.useAutoRate
                             : desired.customRate;
-                    const normalize = value => value === null || value === undefined || value === ''
-                        ? null
-                        : String(value);
+                    const normalize = value => {
+                        if (value === null || value === undefined || value === '') return null;
+                        if (docId === 'bodega_custom_rate') {
+                            const num = Number(value);
+                            if (Number.isFinite(num)) return String(num);
+                        }
+                        return String(value);
+                    };
                     if (normalize(expectedRateValue) !== normalize(payload)) return false;
                 }
             } catch {

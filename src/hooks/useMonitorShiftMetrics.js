@@ -7,7 +7,7 @@
  * Extraído de OwnerMonitorView.jsx (refactor 2026-08-21). Comportamiento
  * idéntico; los estados/memos se movieron sin cambios de lógica.
  */
-import { useState, useEffect, useMemo, useCallback } from 'react';
+import { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { supabaseCloud } from '../config/supabaseCloud';
 import { showToast } from '../components/Toast';
 import { findOpenApertura, getOpenShiftMovements } from '../utils/shiftScope';
@@ -877,8 +877,12 @@ export function useMonitorShiftMetrics({
         }
     }, [effectiveRate, bcvRate, triggerHaptic]);
 
+    const closingRemoteRef = useRef(false);
+    const reopeningRemoteRef = useRef(false);
+
     const handleRemoteForceDailyClose = useCallback(async () => {
-        if (!pairedDeviceId || !supabaseCloud) return;
+        if (!pairedDeviceId || !supabaseCloud || closingRemoteRef.current) return;
+        closingRemoteRef.current = true;
         setClosingRemote(true);
         triggerHaptic?.();
         try {
@@ -923,16 +927,19 @@ export function useMonitorShiftMetrics({
             console.error('[OwnerMonitor] Error al enviar el cierre remoto:', err);
             showToast('No se pudo enviar la orden de cierre', 'error');
         } finally {
+            closingRemoteRef.current = false;
             setClosingRemote(false);
         }
     }, [pairedDeviceId, activeShiftMetrics, activeCashier, supervisorUser, copEnabled, tasaCop, triggerHaptic]);
 
     const handleReopenRemoteShift = useCallback(async (targetCierreId = null) => {
+        if (reopeningRemoteRef.current) return;
         if (shiftStatusInfo.isOpen) {
             showToast('Ya hay un turno abierto actualmente en la caja', 'warning');
             return;
         }
         if (!pairedDeviceId || !supabaseCloud) return;
+        reopeningRemoteRef.current = true;
         triggerHaptic?.();
         try {
             const monitorDeviceId = localStorage.getItem('dj_device_id') || 'monitor_web';
@@ -962,6 +969,8 @@ export function useMonitorShiftMetrics({
         } catch (err) {
             console.error('[OwnerMonitor] Error enviando comando de reapertura:', err);
             showToast('No se pudo enviar la orden de reapertura', 'error');
+        } finally {
+            reopeningRemoteRef.current = false;
         }
     }, [pairedDeviceId, shiftStatusInfo, activeCashier, supervisorUser, triggerHaptic]);
 

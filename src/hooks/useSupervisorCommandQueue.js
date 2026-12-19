@@ -208,25 +208,34 @@ export function useSupervisorCommandQueue({
     }, [products, pendingChanges, inFlightChanges, allCloudCmds, pairedDeviceId,
         queueRef, updateQueue, isInventoryChangeConfirmed, requestRecovery, stopRecovery]);
 
+    // Mensajes internos de protocolo (correlativos, gates, alertas/aprobaciones en vivo): no son órdenes del historial de cambios.
+    const INTERNAL_PROTOCOL_ACTIONS = new Set([
+        'sale_number_claim',
+        'instance_gate',
+        'discount_policy_sync',
+        'discount_approval_request',
+        'discount_approval_decision',
+        'rate_drop_alert',
+    ]);
+
     // Consulta en tiempo real del historial completo de comandos (pendientes, aplicados y anulados)
     const fetchAllCloudCmds = useCallback(async () => {
         if (!supabaseCloud || !pairedDeviceId) return;
         try {
-            const { data, error } = await supabaseCloud
+            let query = supabaseCloud
                 .from('supervisor_commands')
                 .select('*')
-                .eq('primary_device_id', pairedDeviceId)
+                .eq('primary_device_id', pairedDeviceId);
+            // Excluir `sale_number_claim` en SQL antes de `.limit(150)` para evitar que
+            // 150 ventas vacíen el historial de comandos y oculten pendientes reales.
+            if (typeof query.or === 'function') {
+                query = query.or('payload->>action.is.null,payload->>action.neq.sale_number_claim');
+            }
+            const { data, error } = await query
                 .order('created_at', { ascending: false })
                 .limit(150);
 
             if (error) throw error;
-            // Excluir mensajes internos de protocolo (correlativos y aprobaciones en vivo): no son órdenes del historial de cambios.
-            const INTERNAL_PROTOCOL_ACTIONS = new Set([
-                'sale_number_claim',
-                'discount_policy_sync',
-                'discount_approval_request',
-                'discount_approval_decision',
-            ]);
             const all = (Array.isArray(data) ? data : []).filter(c => !INTERNAL_PROTOCOL_ACTIONS.has(c?.payload?.action));
             setAllCloudCmds(all);
             setCloudPendingCmds(all.filter(c => c.status === 'pending'));
@@ -249,11 +258,16 @@ export function useSupervisorCommandQueue({
                 table: 'supervisor_commands',
                 filter: `primary_device_id=eq.${pairedDeviceId}`
             }, (payload) => {
+                /** @type {any} */
+                const newCmd = payload.new;
+                const action = newCmd?.payload?.action;
+                // Ignorar mensajes internos de protocolo (ej. sale_number_claim en cada venta)
+                // para no disparar fetchAllCloudCmds x2 por venta ni spamear toasts en monitores.
+                if (INTERNAL_PROTOCOL_ACTIONS.has(action)) return;
+
                 fetchAllCloudCmds();
 
                 // Notificar en tiempo real únicamente cuando OTRO supervisor inserte un comando nuevo (FP6)
-                /** @type {any} */
-                const newCmd = payload.new;
                 if (payload.eventType === 'INSERT' && newCmd && newCmd.monitor_device_id !== myDeviceId) {
                     let actionText = 'realizó un cambio remoto';
                     if (newCmd.command_type === 'void_sale') actionText = 'anuló una venta';
@@ -420,6 +434,10 @@ export function useSupervisorCommandQueue({
         for (const command of terminalVoidCommands) {
             const saleId = command.payload?.saleId;
             if (!saleId || !pendingVoidSaleIds.has(saleId)) continue;
+            // Verificar que el comando terminal corresponde exactamente al intento en curso
+            // (evita que un `failed` previo aborte inmediatamente un reintento nuevo).
+            const activeVoidCmdId = pendingVoidCommands?.[saleId];
+            if (activeVoidCmdId && command.id !== activeVoidCmdId) continue;
             setPendingVoidSaleIds(previous => {
                 const next = new Set(previous);
                 next.delete(saleId);
@@ -931,15 +949,22 @@ export function useSupervisorCommandQueue({
     };
 
     const cancelSingleCloudCmd = async (cmdId) => {
+        if (!cmdId || cancellingCmdId === cmdId) return;
         setCancellingCmdId(cmdId);
         try {
-            const { error } = await supabaseCloud
+            let query = supabaseCloud
                 .from('supervisor_commands')
                 .update({ status: 'cancelled' })
                 .eq('id', cmdId);
+            if (typeof query.eq === 'function') {
+                query = query.eq('status', 'pending');
+                if (pairedDeviceId) query = query.eq('primary_device_id', pairedDeviceId);
+            }
+            const { error } = await query;
 
             if (error) throw error;
             setCloudPendingCmds(prev => prev.filter(c => c.id !== cmdId));
+            setAllCloudCmds(prev => prev.map(c => (c.id === cmdId && c.status === 'pending' ? { ...c, status: 'cancelled' } : c)));
             showToast('Comando anulado en la nube', 'success');
         } catch (err) {
             console.error('[OwnerMonitor] Error al anular comando:', err);
@@ -950,21 +975,31 @@ export function useSupervisorCommandQueue({
     };
 
     const cancelAllCloudCmds = async () => {
-        if (cloudPendingCmds.length === 0) return;
+        if (cloudPendingCmds.length === 0 || cancellingCmdId === '__all__') return;
+        setCancellingCmdId('__all__');
         try {
             const ids = cloudPendingCmds.map(c => c.id);
-            const { error } = await supabaseCloud
+            const idSet = new Set(ids);
+            let query = supabaseCloud
                 .from('supervisor_commands')
                 .update({ status: 'cancelled' })
                 .in('id', ids);
+            if (typeof query.eq === 'function') {
+                query = query.eq('status', 'pending');
+                if (pairedDeviceId) query = query.eq('primary_device_id', pairedDeviceId);
+            }
+            const { error } = await query;
 
             if (error) throw error;
             setCloudPendingCmds([]);
+            setAllCloudCmds(prev => prev.map(c => (idSet.has(c.id) && c.status === 'pending' ? { ...c, status: 'cancelled' } : c)));
             setShowCloudPendingModal(false);
             showToast('Todos los comandos pendientes fueron anulados', 'success');
         } catch (err) {
             console.error('[OwnerMonitor] Error al anular comandos:', err);
             showToast('Error al anular los comandos', 'error');
+        } finally {
+            setCancellingCmdId(null);
         }
     };
 

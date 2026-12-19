@@ -157,3 +157,68 @@ it('autoguardado con clausura stale NO borra un producto recién agregado remota
     expect(ids).toContain('belvita-1'); // Preservado (nunca estuvo en memoria React)
     expect(ids).not.toContain('p2');    // Borrado local respetado (sí estuvo en memoria React)
 });
+
+it('autoguardado NO resucita un producto eliminado remotamente en IndexedDB (caso Chiskesitos/Tostón Tom)', async () => {
+    const P1 = { ...structuredClone(STALE), id: 'p1', name: 'Zulia' };
+    const DELETED_REMOTELY = { ...structuredClone(STALE), id: 'p2', name: 'Chiskesitos 145gr' };
+
+    durable = [structuredClone(P1), structuredClone(DELETED_REMOTELY)];
+    await mount();
+
+    // El Supervisor elimina p2 en IndexedDB mientras ProductContext programa un autoguardado
+    // con una clausura que todavía incluye p2 en memoria React.
+    durable = [structuredClone(P1)];
+    await act(async () => {
+        m.context.setProducts([
+            { ...structuredClone(P1), name: 'Zulia Editada' },
+            structuredClone(DELETED_REMOTELY),
+        ]);
+    });
+    await act(async () => { await vi.advanceTimersByTimeAsync(1100); });
+
+    const written = lastProductsWrite();
+    expect(written.map(p => p.id)).toEqual(['p1']);
+    expect(written[0].name).toBe('Zulia Editada');
+});
+
+it('autoguardado NO entra en bucle infinito cuando storageService emite app_storage_update', async () => {
+    const P1 = { ...structuredClone(STALE), id: 'p1', name: 'Zulia' };
+    durable = [structuredClone(P1)];
+    m.write.mockImplementation(async (key, value) => {
+        if (key === 'bodega_products_v1') {
+            durable = structuredClone(value);
+            window.dispatchEvent(new CustomEvent('app_storage_update', { detail: { key } }));
+        }
+    });
+    await mount();
+    m.write.mockClear();
+
+    await act(async () => {
+        m.context.setProducts([{ ...structuredClone(P1), name: 'Zulia Editada' }]);
+    });
+    // Avanzar varios ciclos de 1s: solo debe haberse guardado UNA vez, sin bucle infinito.
+    await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+
+    const productWrites = m.write.mock.calls.filter(([key]) => key === 'bodega_products_v1');
+    expect(productWrites.length).toBe(1);
+});
+
+it('hidratación por supervisor_inventory_applied o app_storage_update NO dispara re-escritura redundante', async () => {
+    const P1 = { ...structuredClone(STALE), id: 'p1', name: 'Zulia' };
+    const ADDED = { id: 'p3', name: 'Tocineta picante 40gr', stock: 6, priceUsd: 1.68 };
+    durable = [structuredClone(P1)];
+    await mount();
+    m.write.mockClear();
+
+    durable = [structuredClone(P1), structuredClone(ADDED)];
+    await act(async () => {
+        window.dispatchEvent(new CustomEvent('supervisor_inventory_applied', {
+            detail: { action: 'add', productName: ADDED.name, updatedProducts: durable },
+        }));
+    });
+    await act(async () => { await vi.advanceTimersByTimeAsync(3000); });
+
+    expect(m.context.products.map(p => p.id)).toEqual(['p1', 'p3']);
+    const productWrites = m.write.mock.calls.filter(([key]) => key === 'bodega_products_v1');
+    expect(productWrites.length).toBe(0);
+});

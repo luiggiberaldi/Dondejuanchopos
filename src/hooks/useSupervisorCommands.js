@@ -6,6 +6,7 @@ import { IDB_KEYS, LS_KEYS } from '../config/backupKeys';
 import { REMOTE_BACKUP_EXCLUDED_KEYS } from '../services/remoteAuditService';
 import { restoreLocalRateState } from '../utils/supervisorCommandModel';
 import { logEvent } from '../services/auditService';
+import { showToast } from '../components/Toast';
 
 // ── Deduplicación por ID de comando ─────────────────────────────────────────
 // El catch-up (select de pendientes) y el stream realtime pueden entregar el
@@ -67,7 +68,10 @@ export async function flushCloudProductsSync() {
         const { pushCloudSync } = await import('./useCloudSync');
         const { storageService } = await import('../utils/storageService');
         const fresh = await storageService.getItem('bodega_products_v1', []);
-        await pushCloudSync('bodega_products_v1', fresh, true);
+        const ok = await pushCloudSync('bodega_products_v1', fresh, true);
+        if (!ok) {
+            cloudSyncPending = true;
+        }
     } catch (syncErr) {
         cloudSyncPending = true;
         console.error('[SupervisorCommands] Error en push de sincronización diferida:', syncErr);
@@ -375,18 +379,21 @@ export function useSupervisorCommands(deviceId) {
                 command.payload?.action !== 'enable_feature' &&
                 command.payload?.action !== 'replace_sales_history' &&
                 command.payload?.action !== 'sale_number_claim' &&
+                command.payload?.action !== 'instance_gate' &&
                 command.payload?.action !== 'discount_policy_sync' &&
                 command.payload?.action !== 'discount_approval_request' &&
                 command.payload?.action !== 'discount_approval_decision' &&
                 command.payload?.action !== 'rate_drop_alert'
             ) {
                 if (command.payload?.action === 'rate_drop_decision') {
+                    let appliedLocally = false;
                     try {
                         const { applyRateDropDecisionLocal, closePendingRateDropAlerts } = await import('../utils/rateDropGuard');
                         const decision = command.payload?.decision;
                         const targetRate = command.payload?.targetRate;
                         const decidedBy = command.payload?.decidedBy || 'Supervisor';
                         applyRateDropDecisionLocal({ decision, targetRate, decidedBy });
+                        appliedLocally = true;
                         appliedIds.add(command.id);
                         markApplied(command.id);
                         await updateCommandStatus(command.id, 'applied');
@@ -394,7 +401,7 @@ export function useSupervisorCommands(deviceId) {
                         const label = decision === 'lower'
                             ? `Supervisor bajó la tasa a ${Number(targetRate || 0).toFixed(2)} Bs`
                             : `Supervisor mantuvo la tasa protegida en ${Number(command.payload?.floorRate || 0).toFixed(2)} Bs`;
-                        showToast(label, decision === 'lower' ? 'success' : 'info');
+                        try { showToast(label, decision === 'lower' ? 'success' : 'info'); } catch { /* best-effort */ }
                         import('../services/auditService')
                             .then(({ logEvent }) => logEvent('TASA', 'DECISION_BAJADA_TASA', label, null, {
                                 decision,
@@ -405,10 +412,12 @@ export function useSupervisorCommands(deviceId) {
                             }))
                             .catch(() => {});
                     } catch (err) {
-                        appliedIds.delete(command.id);
-                        unmarkApplied(command.id);
                         console.error('[SupervisorCommands] Error al aplicar rate_drop_decision:', err);
-                        await updateCommandStatus(command.id, 'failed', err?.message);
+                        if (!appliedLocally) {
+                            appliedIds.delete(command.id);
+                            unmarkApplied(command.id);
+                            await updateCommandStatus(command.id, 'failed', err?.message);
+                        }
                     }
                     return;
                 }
@@ -517,16 +526,24 @@ export function useSupervisorCommands(deviceId) {
                                 recordUnconfirmedCommand(command, 'El saldo ya está aplicado en la caja.');
                             }
                             window.dispatchEvent(new CustomEvent('app_storage_update', { detail: { key: 'bodega_customers_v1', value: savedCustomers } }));
-                            await pushCloudSync('bodega_customers_v1', savedCustomers, true);
+                            try {
+                                await pushCloudSync('bodega_customers_v1', savedCustomers, true);
+                            } catch (syncErr) {
+                                console.warn('[SupervisorCommands] Error post-commit al subir clientes:', syncErr);
+                            }
                             if (command.payload?.reason) {
-                                const targetCust = savedCustomers.find(c => (customerId && c.id === customerId) || (customerCode && c.code === customerCode));
-                                await logEvent(
-                                    'CLIENTE',
-                                    action === 'update_customer_balance' ? 'SALDO_AJUSTADO_SUPERVISOR' : 'CLIENTE_ACTUALIZADO_SUPERVISOR',
-                                    `${targetCust?.name || customerCode || customerId}: ${String(command.payload.reason).trim().slice(0, 240)}`,
-                                    { id: command.payload?.supervisorId || command.monitor_device_id, nombre: command.payload?.supervisorName || 'Supervisor', rol: command.payload?.supervisorRole || 'SUPERVISOR' },
-                                    { commandId: command.id, customerId, customerCode, deuda, favor, reason: command.payload.reason, deviceId: command.monitor_device_id }
-                                );
+                                try {
+                                    const targetCust = savedCustomers.find(c => (customerId && c.id === customerId) || (customerCode && c.code === customerCode));
+                                    await logEvent(
+                                        'CLIENTE',
+                                        action === 'update_customer_balance' ? 'SALDO_AJUSTADO_SUPERVISOR' : 'CLIENTE_ACTUALIZADO_SUPERVISOR',
+                                        `${targetCust?.name || customerCode || customerId}: ${String(command.payload.reason).trim().slice(0, 240)}`,
+                                        { id: command.payload?.supervisorId || command.monitor_device_id, nombre: command.payload?.supervisorName || 'Supervisor', rol: command.payload?.supervisorRole || 'SUPERVISOR' },
+                                        { commandId: command.id, customerId, customerCode, deuda, favor, reason: command.payload.reason, deviceId: command.monitor_device_id }
+                                    );
+                                } catch (logErr) {
+                                    console.warn('[SupervisorCommands] Error post-commit en auditoría de cliente:', logErr);
+                                }
                             }
                         } else {
                             await updateCommandStatus(command.id, 'failed', 'Cliente no encontrado en la caja');
@@ -548,6 +565,7 @@ export function useSupervisorCommands(deviceId) {
 
                         let deleted = false;
                         let deletedCustomerInfo = null;
+                        let updatedCustomersAfterDelete = null;
                         await withLock('pos_write_lock', async () => {
                             const customers = await storageService.getItem('bodega_customers_v1', []) || [];
                             const target = customers.find(c =>
@@ -562,8 +580,7 @@ export function useSupervisorCommands(deviceId) {
                             const newCustomers = customers.filter(c => c !== target);
                             await storageService.setItem('bodega_customers_v1', newCustomers);
                             deleted = true;
-                            window.dispatchEvent(new CustomEvent('app_storage_update', { detail: { key: 'bodega_customers_v1', value: newCustomers } }));
-                            await pushCloudSync('bodega_customers_v1', newCustomers, true);
+                            updatedCustomersAfterDelete = newCustomers;
                         });
 
                         if (deleted) {
@@ -573,13 +590,23 @@ export function useSupervisorCommands(deviceId) {
                             if (!(await updateCommandStatus(command.id, 'applied'))) {
                                 recordUnconfirmedCommand(command, 'La eliminación ya está aplicada en la caja.');
                             }
-                            await logEvent(
-                                'CLIENTE',
-                                'CLIENTE_ELIMINADO_SUPERVISOR',
-                                `Eliminación de ${deletedCustomerInfo?.name || customerCode || customerId}${command.payload?.reason ? ` — Motivo: ${String(command.payload.reason).trim().slice(0, 240)}` : ''}`,
-                                { id: command.payload?.supervisorId || command.monitor_device_id, nombre: command.payload?.supervisorName || 'Supervisor', rol: command.payload?.supervisorRole || 'SUPERVISOR' },
-                                { commandId: command.id, customer: deletedCustomerInfo, force: Boolean(force), reason: command.payload?.reason || null, deviceId: command.monitor_device_id }
-                            );
+                            window.dispatchEvent(new CustomEvent('app_storage_update', { detail: { key: 'bodega_customers_v1', value: updatedCustomersAfterDelete } }));
+                            try {
+                                await pushCloudSync('bodega_customers_v1', updatedCustomersAfterDelete, true);
+                            } catch (syncErr) {
+                                console.warn('[SupervisorCommands] Error post-commit al subir clientes tras borrado:', syncErr);
+                            }
+                            try {
+                                await logEvent(
+                                    'CLIENTE',
+                                    'CLIENTE_ELIMINADO_SUPERVISOR',
+                                    `Eliminación de ${deletedCustomerInfo?.name || customerCode || customerId}${command.payload?.reason ? ` — Motivo: ${String(command.payload.reason).trim().slice(0, 240)}` : ''}`,
+                                    { id: command.payload?.supervisorId || command.monitor_device_id, nombre: command.payload?.supervisorName || 'Supervisor', rol: command.payload?.supervisorRole || 'SUPERVISOR' },
+                                    { commandId: command.id, customer: deletedCustomerInfo, force: Boolean(force), reason: command.payload?.reason || null, deviceId: command.monitor_device_id }
+                                );
+                            } catch (logErr) {
+                                console.warn('[SupervisorCommands] Error post-commit en auditoría de borrado de cliente:', logErr);
+                            }
                         } else {
                             const customers = await (async () => {
                                 const { storageService } = await import('../utils/storageService');
@@ -694,27 +721,36 @@ export function useSupervisorCommands(deviceId) {
                                 window.dispatchEvent(new CustomEvent('app_storage_update', { detail: { key: 'bodega_sales_v1' } }));
                                 window.dispatchEvent(new CustomEvent('app_storage_update', { detail: { key: 'bodega_customers_v1', value: savedCustomers } }));
                                 // Usar delta fast-path (~2 KB) en vez de forceUnconditional (5 MB) para no saturar Supabase.
-                                await pushCloudSync('bodega_sales_v1', await storageService.getItem('bodega_sales_v1', []), false);
-                                await pushCloudSync('bodega_customers_v1', savedCustomers, true);
-                                await logEvent('CLIENTE', payload.transactionType === 'ABONO' ? 'ABONO_REGISTRADO' : 'CREDITO_REGISTRADO',
-                                    `${payload.transactionType === 'ABONO' ? 'Abono' : 'Crédito'} supervisor de $${payload.amountUsd} para ${savedCustomers.find(c => c.id === customerId)?.name || customerCode || customerId}`,
-                                    { id: payload.supervisorId || command.monitor_device_id, nombre: payload.supervisorName || 'Supervisor', rol: payload.supervisorRole || 'SUPERVISOR' },
-                                    { commandId: command.id, operationId, customerId, deviceId: command.monitor_device_id });
+                                // Efectos post-commit en try/catch independiente: NUNCA deben revertir a `failed` un abono ya aplicado.
+                                try {
+                                    await pushCloudSync('bodega_sales_v1', await storageService.getItem('bodega_sales_v1', []), false);
+                                    await pushCloudSync('bodega_customers_v1', savedCustomers, true);
+                                } catch (syncErr) {
+                                    console.warn('[SupervisorCommands] Error post-commit al subir abono:', syncErr);
+                                }
+                                try {
+                                    await logEvent('CLIENTE', payload.transactionType === 'ABONO' ? 'ABONO_REGISTRADO' : 'CREDITO_REGISTRADO',
+                                        `${payload.transactionType === 'ABONO' ? 'Abono' : 'Crédito'} supervisor de $${payload.amountUsd} para ${savedCustomers.find(c => c.id === customerId)?.name || customerCode || customerId}`,
+                                        { id: payload.supervisorId || command.monitor_device_id, nombre: payload.supervisorName || 'Supervisor', rol: payload.supervisorRole || 'SUPERVISOR' },
+                                        { commandId: command.id, operationId, customerId, deviceId: command.monitor_device_id });
+                                } catch (logErr) {
+                                    console.warn('[SupervisorCommands] Error post-commit en auditoría de abono:', logErr);
+                                }
                             }
                         } else {
                             await updateCommandStatus(command.id, 'failed', 'No se pudo registrar el abono');
                         }
                     } catch (err) {
+                        console.error('[SupervisorCommands] Error al registrar abono de cliente:', err);
                         if (!appliedLocally) {
                             appliedIds.delete(command.id);
                             unmarkApplied(command.id);
+                            await updateCommandStatus(command.id, 'failed', err?.message);
                         } else {
                             appliedIds.add(command.id);
                             markApplied(command.id);
                             recordUnconfirmedCommand(command, 'El movimiento fue aplicado localmente; falló una operación posterior.');
                         }
-                        console.error('[SupervisorCommands] Error al registrar abono de cliente:', err);
-                        await updateCommandStatus(command.id, 'failed', err?.message);
                     }
                     return;
                 }
@@ -917,7 +953,8 @@ export function useSupervisorCommands(deviceId) {
                 try {
                     const result = await applyInventoryCommand({
                         ...(command.payload || {}),
-                        operationId: command.id
+                        operationId: command.id,
+                        monitor_device_id: command.monitor_device_id || null,
                     });
                     if (result.success) {
                         // Marcar solo después de que la caja confirmó la mutación
@@ -997,7 +1034,11 @@ export function useSupervisorCommands(deviceId) {
                             res = newPinHash
                                 ? store.setPinHash(userId, newPinHash)
                                 : store.cambiarPin(userId, newPin);
-                            applied = true;
+                            if (res && res.ok === false) {
+                                failReason = res.error || 'No se pudo actualizar el PIN';
+                            } else {
+                                applied = true;
+                            }
                         }
                     } else if (action === 'add' && nombre) {
                         if (!bypassPin && !newPinHash && !newPin) {
@@ -1021,7 +1062,11 @@ export function useSupervisorCommands(deviceId) {
                             failReason = `Usuario con ID ${userId} no existe en la caja`;
                         } else {
                             res = store.editarUsuario(userId, { nombre, rol, bypassPin });
-                            applied = true;
+                            if (res && res.ok === false) {
+                                failReason = res.error || 'No se pudo editar el usuario';
+                            } else {
+                                applied = true;
+                            }
                         }
                     } else if (action === 'delete' && userId) {
                         const target = store.usuarios.find(u => u.id === userId);
@@ -1243,9 +1288,10 @@ export function useSupervisorCommands(deviceId) {
                         const existingCloses = sales.filter(s => s.tipo === 'REGISTRO_CIERRE');
                         const cierreNumber = command.payload?.cierreNumber || (existingCloses.reduce((mx, s) => Math.max(mx, s.cierreNumber || 0), 0) + 1);
 
+                        const { sumR, round2 } = await import('../utils/dinero');
                         const allShiftSales = [...movements, ...(orphans || [])].filter(s => ['VENTA', 'VENTA_FIADA', 'VENTA_CASHEA'].includes(s.tipo || 'VENTA'));
-                        const totalUsd = allShiftSales.reduce((sum, s) => sum + (s.totalUsd || 0), 0);
-                        const totalBs = allShiftSales.reduce((sum, s) => sum + (s.totalBs || 0), 0);
+                        const totalUsd = round2(allShiftSales.reduce((sum, s) => sumR(sum, Number(s.totalUsd) || 0), 0));
+                        const totalBs = round2(allShiftSales.reduce((sum, s) => sumR(sum, Number(s.totalBs) || 0), 0));
                         const itemsSold = allShiftSales.reduce((sum, s) => sum + (s.items ? s.items.reduce((is, i) => is + i.qty, 0) : 0), 0);
 
                         const registroCierre = {
@@ -1300,7 +1346,7 @@ export function useSupervisorCommands(deviceId) {
                         enqueuePendingCloseSignal({ deviceId: activeDeviceId, registroCierre: result.registroCierre });
                     }
 
-                    await pushCloudSync('bodega_sales_v1', result.updatedSales);
+                    await pushCloudSync('bodega_sales_v1', result.updatedSales).catch(() => {});
                     await pushCloudSync('bodega_sales_mirror_v1', result.updatedSales, true).catch(() => {});
                     await updateCommandStatus(command.id, 'applied');
                     window.dispatchEvent(new CustomEvent('app_storage_update', { detail: { key: 'bodega_sales_v1' } }));
@@ -1325,9 +1371,16 @@ export function useSupervisorCommands(deviceId) {
                             return { empty: true };
                         }
 
+                        const latestClose = explicitCloses.reduce((latest, curr) => {
+                            if (!latest) return curr;
+                            const currNum = Number(curr.cierreNumber) || 0;
+                            const latestNum = Number(latest.cierreNumber) || 0;
+                            if (currNum !== latestNum) return currNum > latestNum ? curr : latest;
+                            return String(curr.timestamp || '') >= String(latest.timestamp || '') ? curr : latest;
+                        }, null);
                         const targetClose = targetCierreId
                             ? explicitCloses.find(s => s.cierreId === targetCierreId || s.id === `cierre_${targetCierreId}`)
-                            : explicitCloses[0];
+                            : latestClose;
 
                         const cierreIdToReopen = targetClose?.cierreId || targetCierreId;
 
@@ -1361,8 +1414,8 @@ export function useSupervisorCommands(deviceId) {
                         return;
                     }
 
-                    await pushCloudSync('bodega_sales_v1', result.reopenedSales, true);
-                    await pushCloudSync('bodega_sales_mirror_v1', result.reopenedSales, true);
+                    await pushCloudSync('bodega_sales_v1', result.reopenedSales, true).catch(() => {});
+                    await pushCloudSync('bodega_sales_mirror_v1', result.reopenedSales, true).catch(() => {});
                     await updateCommandStatus(command.id, 'applied');
 
                     window.dispatchEvent(new CustomEvent('supervisor_shift_reopened', { detail: { cierreId: result.cierreId } }));
@@ -1592,12 +1645,20 @@ export function useSupervisorCommands(deviceId) {
             // Tipos desconocidos: se ignoran (comportamiento histórico)
         };
 
-        const processCommandOnce = async (command) => {
-            try {
-                return await processCommand(command);
-            } finally {
-                if (command?.id) _processingCommandIds.delete(command.id);
-            }
+        // Cola FIFO por dispositivo: garantiza que comandos recibidos por Realtime
+        // (ej. `add` con subida de imagen seguido de `adjust_stock`) se ejecuten en orden.
+        let commandQueueTail = Promise.resolve();
+        const processCommandOnce = (command) => {
+            const run = async () => {
+                try {
+                    return await processCommand(command);
+                } finally {
+                    if (command?.id) _processingCommandIds.delete(command.id);
+                }
+            };
+            const queued = commandQueueTail.then(run, run);
+            commandQueueTail = queued.then(() => undefined, () => undefined);
+            return queued;
         };
 
         // Catch-up: el realtime de Supabase NO re-emite INSERTs perdidos
@@ -1678,7 +1739,10 @@ export function useSupervisorCommands(deviceId) {
 
         // Catch-up inmediato al recuperar conexión de red
         const handleOnline = () => {
-            if (!disposed) catchUpPending();
+            if (!disposed) {
+                catchUpPending();
+                flushCloudProductsSync();
+            }
         };
         window.addEventListener('online', handleOnline);
 

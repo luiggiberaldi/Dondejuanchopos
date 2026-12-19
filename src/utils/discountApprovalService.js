@@ -285,14 +285,18 @@ export async function fetchPendingDiscountApprovals({
 }) {
     if (!client || !primaryDeviceId) return [];
     try {
-        const { data, error } = await client
+        let query = client
             .from('supervisor_commands')
             .select('id, status, payload, created_at')
             .eq('primary_device_id', primaryDeviceId)
             .eq('command_type', 'inventory_update')
-            .in('status', ['pending', 'failed'])
+            .in('status', ['pending', 'failed']);
+        if (typeof query.in === 'function') {
+            query = query.in('payload->>action', [DISCOUNT_APPROVAL_REQUEST_ACTION, DISCOUNT_APPROVAL_DECISION_ACTION]);
+        }
+        const { data, error } = await query
             .order('created_at', { ascending: false })
-            .limit(15);
+            .limit(30);
 
         if (error || !Array.isArray(data)) return [];
 
@@ -389,11 +393,15 @@ export async function fetchRecentDiscountApprovals({
 }) {
     if (!client || !primaryDeviceId) return [];
     try {
-        const { data, error } = await client
+        let query = client
             .from('supervisor_commands')
             .select('id, status, payload, created_at, applied_at, error_reason')
             .eq('primary_device_id', primaryDeviceId)
-            .eq('command_type', 'inventory_update')
+            .eq('command_type', 'inventory_update');
+        if (typeof query.in === 'function') {
+            query = query.in('payload->>action', [DISCOUNT_APPROVAL_REQUEST_ACTION, DISCOUNT_APPROVAL_DECISION_ACTION]);
+        }
+        const { data, error } = await query
             .order('created_at', { ascending: false })
             .limit(limit);
 

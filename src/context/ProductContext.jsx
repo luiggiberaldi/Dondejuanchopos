@@ -131,6 +131,9 @@ export function ProductProvider({ children, rates }) {
 
     // Guard ref: prevents infinite loop when auto-save fires app_storage_update
     const savingRef = useRef(false);
+    const selfWritingProductsRef = useRef(false);
+    const skipNextProductsAutoSaveRef = useRef(false);
+    const lastCategoriesRef = useRef(categories);
     const pendingStorageRefreshRef = useRef(false);
     const hasMountedRef = useRef(false);
     // IDs observados por el estado React: distingue un borrado local deliberado
@@ -138,6 +141,16 @@ export function ProductProvider({ children, rates }) {
     // que la clausura del autoguardado todavía no conoce.
     const knownProductIdsRef = useRef(new Set());
     const rawProductsRef = useRef(rawProducts);
+
+    // Hidratación desde almacenamiento durable (IndexedDB / comando del Supervisor /
+    // otra pestaña): actualiza la memoria React sin disparar un autoguardado redundante
+    // de vuelta a IndexedDB que abriría una ventana de carrera o bucle infinito.
+    const hydrateProducts = useCallback((nextList) => {
+        const sanitized = sanitizeProducts(nextList);
+        knownProductIdsRef.current = new Set(sanitized.map(p => p?.id).filter(Boolean));
+        skipNextProductsAutoSaveRef.current = true;
+        setProductsState(sanitized);
+    }, []);
     useEffect(() => {
         rawProductsRef.current = rawProducts;
     }, [rawProducts]);
@@ -458,12 +471,27 @@ export function ProductProvider({ children, rates }) {
 
         if (!hasMountedRef.current) {
             hasMountedRef.current = true;
+            lastCategoriesRef.current = categories;
             knownProductIdsRef.current = new Set(products.map(p => p?.id).filter(Boolean));
             return;
         }
 
-        // Capturar qué IDs conocía React al agendar este guardado antes de sumar los actuales.
-        const knownIdsAtSchedule = new Set(knownProductIdsRef.current);
+        const categoriesChanged = categories !== lastCategoriesRef.current;
+        lastCategoriesRef.current = categories;
+
+        // Si el cambio de `products` proviene de una hidratación desde IndexedDB
+        // (comando remoto, checkout, otra pestaña), NO re-escribirlo de vuelta.
+        if (skipNextProductsAutoSaveRef.current && !categoriesChanged) {
+            skipNextProductsAutoSaveRef.current = false;
+            knownProductIdsRef.current = new Set(products.map(p => p?.id).filter(Boolean));
+            return;
+        }
+        skipNextProductsAutoSaveRef.current = false;
+
+        // Capturar qué IDs ya conocía React ANTES de este cambio para detectar
+        // productos eliminados remotamente en IndexedDB y no resucitarlos.
+        const previouslyKnownIds = new Set(knownProductIdsRef.current);
+        const knownIdsAtSchedule = new Set(previouslyKnownIds);
         for (const p of products) {
             if (p?.id) {
                 knownProductIdsRef.current.add(p.id);
@@ -499,9 +527,17 @@ export function ProductProvider({ children, rates }) {
                         // «en confirmación» sin poder confirmarse jamás.
                         'lastOperationId',
                     ];
-                    const productsForSave = products.map(product => {
+                    const productsForSave = [];
+                    for (const product of products) {
                         const durable = durableById.get(product.id);
-                        if (!durable) return product;
+                        if (!durable) {
+                            // Si el producto ya existía en React pero desapareció de IndexedDB
+                            // (ej. `delete` remoto del Supervisor o borrado en otra pestaña),
+                            // NO resucitarlo desde una clausura vieja.
+                            if (previouslyKnownIds.has(product.id)) continue;
+                            productsForSave.push(product);
+                            continue;
+                        }
                         // FIX B (Causa #2, CASO-SYNC 23-10-2026 + auditoría 08-12-2026):
                         // merge durable-first. Si la fila durable tiene updatedAt y la
                         // memoria no tenía updatedAt (productos legados como Doritos Pequeño)
@@ -516,8 +552,8 @@ export function ProductProvider({ children, rates }) {
                             if (Object.prototype.hasOwnProperty.call(durable, field)) merged[field] = durable[field];
                             else delete merged[field];
                         }
-                        return merged;
-                    });
+                        productsForSave.push(merged);
+                    }
                     // Preservar productos insertados concurrentemente en IndexedDB (ej.
                     // `add` remoto del Supervisor) que esta clausura nunca conoció; los
                     // borrados locales sí estaban en `knownIdsAtSchedule` y se respetan.
@@ -526,9 +562,19 @@ export function ProductProvider({ children, rates }) {
                             productsForSave.push(durable);
                         }
                     }
-                    await storageService.setItem('bodega_products_v1', productsForSave);
+                    selfWritingProductsRef.current = true;
+                    try {
+                        await storageService.setItem('bodega_products_v1', productsForSave);
+                    } finally {
+                        selfWritingProductsRef.current = false;
+                    }
                 } else {
-                    await storageService.removeItem('bodega_products_v1');
+                    selfWritingProductsRef.current = true;
+                    try {
+                        await storageService.removeItem('bodega_products_v1');
+                    } finally {
+                        selfWritingProductsRef.current = false;
+                    }
                 }
             }));
             savePromises.push(storageService.setItem('my_categories_v1', categories));
@@ -549,7 +595,10 @@ export function ProductProvider({ children, rates }) {
                         if (failed.length) return;
                         storageService.getItem('bodega_products_v1', []).then(fresh => {
                             if (fresh && Array.isArray(fresh)) {
-                                setProducts(sanitizeProducts(fresh));
+                                const sanitized = sanitizeProducts(fresh);
+                                if (JSON.stringify(sanitized) !== JSON.stringify(rawProductsRef.current)) {
+                                    hydrateProducts(sanitized);
+                                }
                             }
                         }).catch(error => console.error('[Products] No se pudo refrescar el catálogo:', error));
                     }
@@ -622,7 +671,7 @@ export function ProductProvider({ children, rates }) {
                 storageService.getItem('bodega_products_v1', []).then(updatedProducts => {
                     const sanitized = sanitizeProducts(updatedProducts);
                     if (JSON.stringify(sanitized) !== JSON.stringify(rawProductsRef.current)) {
-                        setProducts(sanitized);
+                        hydrateProducts(sanitized);
                     }
                 });
             }
@@ -634,6 +683,12 @@ export function ProductProvider({ children, rates }) {
         const handleAppStorageUpdate = async (e) => {
             const isMonitor = localStorage.getItem('dj_pairing_mode') === 'monitor';
             const key = e.detail?.key;
+            // Ignorar el eco síncrono de nuestra propia escritura en ProductContext:
+            // de lo contrario marcaría `pendingStorageRefreshRef` y dispararía un
+            // bucle infinito de autoguardado cada ~1 segundo.
+            if (selfWritingProductsRef.current && key === 'bodega_products_v1') {
+                return;
+            }
             if (savingRef.current && !isMonitor) {
                 if (key === 'bodega_products_v1' || key === 'my_categories_v1') {
                     pendingStorageRefreshRef.current = true;
@@ -660,7 +715,7 @@ export function ProductProvider({ children, rates }) {
                 if (e.detail?.source === 'monitor-sync' && incomingVersion) {
                     productSyncVersionRef.current = incomingVersion;
                 }
-                setProducts(sanitized);
+                hydrateProducts(sanitized);
             }
             if (key === 'my_categories_v1') {
                 const updatedCategories = await storageService.getItem('my_categories_v1', BODEGA_CATEGORIES);
@@ -703,11 +758,11 @@ export function ProductProvider({ children, rates }) {
         const handleSupervisorInventoryApplied = async (e) => {
             const updated = e.detail?.updatedProducts;
             if (Array.isArray(updated) && updated.length > 0) {
-                setProducts(sanitizeProducts(updated));
+                hydrateProducts(updated);
             } else {
                 const fresh = await storageService.getItem('bodega_products_v1', []);
                 if (fresh && Array.isArray(fresh)) {
-                    setProducts(sanitizeProducts(fresh));
+                    hydrateProducts(fresh);
                 }
             }
         };
@@ -736,7 +791,7 @@ export function ProductProvider({ children, rates }) {
             try {
                 const fresh = await storageService.getItem('bodega_products_v1', []);
                 if (Array.isArray(fresh)) {
-                    setProducts(sanitizeProducts(fresh));
+                    hydrateProducts(fresh);
                     return;
                 }
             } catch (error) {
@@ -761,7 +816,7 @@ export function ProductProvider({ children, rates }) {
                 // confirmado por el servicio. Si lo hay, el siguiente resultado
                 // contiene la secuencia completa y evita un parpadeo intermedio.
                 if (!nextEntryPending && Array.isArray(result.updatedProducts)) {
-                    setProducts(sanitizeProducts(result.updatedProducts));
+                    hydrateProducts(result.updatedProducts);
                 }
                 return;
             }
@@ -776,7 +831,7 @@ export function ProductProvider({ children, rates }) {
                     if (recoveredOperation?.success) {
                         if (!pendingKardexBufferRef.current.has(productId)
                             && Array.isArray(recoveredOperation.updatedProducts)) {
-                            setProducts(sanitizeProducts(recoveredOperation.updatedProducts));
+                            hydrateProducts(recoveredOperation.updatedProducts);
                         }
                         return;
                     }
@@ -903,7 +958,7 @@ export function ProductProvider({ children, rates }) {
                     localStorage.removeItem('confirm_bulk_delete_catalog_flag');
                     localStorage.removeItem('confirm_bulk_delete_catalog_ts');
                 }
-                setProducts(shadow);
+                hydrateProducts(shadow);
                 showToast(`¡Se restauraron ${shadow.length} productos desde la Copia de Sombra Local!`, 'success');
                 return true;
             } else {

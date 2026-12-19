@@ -696,11 +696,24 @@ export const ProductsView = ({ rates, triggerHaptic }) => {
     };
 
     const handleDelete = (id) => { triggerHaptic && triggerHaptic(); setDeleteId(id); };
-    const confirmDelete = () => {
-        if (deleteId) {
-            const p = products.find(x => x.id === deleteId);
+    const confirmDelete = async () => {
+        if (!deleteId) return;
+        const targetId = deleteId;
+        const p = products.find(x => x.id === targetId);
+        setDeleteId(null);
+        triggerHaptic && triggerHaptic();
+        try {
+            const nextProducts = await withLock('pos_write_lock', async () => {
+                const liveProducts = await storageService.getItem('bodega_products_v1', products) || [];
+                const filtered = liveProducts.filter(item => item.id !== targetId);
+                await storageService.setItem('bodega_products_v1', filtered);
+                return filtered;
+            });
             auditLog('INVENTARIO', 'PRODUCTO_ELIMINADO', `Producto "${p?.name || '?'}" eliminado`);
-            setProducts(products.filter(p => p.id !== deleteId)); setDeleteId(null); triggerHaptic && triggerHaptic();
+            setProducts(nextProducts);
+        } catch (error) {
+            console.error('[ProductsView] No se pudo eliminar producto:', error);
+            showToast(error?.message || 'No se pudo eliminar el producto', 'error');
         }
     };
 

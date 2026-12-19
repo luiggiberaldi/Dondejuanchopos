@@ -312,6 +312,11 @@ export async function applyInventoryCommand(payload) {
                 }
 
                 const normalized = normalizeProduct(mergedPayload);
+                const barcodeConflict = findBarcodeConflict(normalized, Array.from(byId.values()), pId);
+                if (barcodeConflict) {
+                    failedItems.push({ productId: pId, productName: existingProd.name, reason: barcodeConflict });
+                    continue;
+                }
                 normalized.id = pId;
                 if (normalized.image === undefined) normalized.image = existingProd.image;
                 normalized.stock = existingProd.stock;

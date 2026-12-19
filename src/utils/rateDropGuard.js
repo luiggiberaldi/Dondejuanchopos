@@ -394,14 +394,18 @@ export async function fetchPendingRateDropAlerts({
 }) {
     if (!primaryDeviceId || !client) return [];
     try {
-        const { data, error } = await client
+        let query = client
             .from('supervisor_commands')
             .select('id, status, payload, created_at')
             .eq('primary_device_id', primaryDeviceId)
             .eq('command_type', 'inventory_update')
-            .in('status', ['pending', 'failed'])
+            .in('status', ['pending', 'failed']);
+        if (typeof query.in === 'function') {
+            query = query.in('payload->>action', [RATE_DROP_ALERT_ACTION, RATE_DROP_DECISION_ACTION]);
+        }
+        const { data, error } = await query
             .order('created_at', { ascending: false })
-            .limit(15);
+            .limit(30);
 
         if (error || !Array.isArray(data)) return [];
 

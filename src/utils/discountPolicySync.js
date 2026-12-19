@@ -149,12 +149,16 @@ export async function fetchLatestDiscountPolicy(primaryDeviceId, client = supaba
     }
 
     try {
-        const { data, error } = await client
+        let query = client
             .from('supervisor_commands')
             .select('id, status, payload, created_at, applied_at')
             .eq('primary_device_id', primaryDeviceId)
             .eq('command_type', 'inventory_update')
-            .in('status', ['pending', 'applied'])
+            .in('status', ['pending', 'applied']);
+        if (typeof query.in === 'function') {
+            query = query.in('payload->>action', [DISCOUNT_POLICY_UPDATE_ACTION, DISCOUNT_POLICY_SYNC_ACTION]);
+        }
+        const { data, error } = await query
             .order('created_at', { ascending: false })
             .limit(80);
 

@@ -40,6 +40,7 @@ function cloneShallowForCaller(value) {
 }
 
 let selfDispatchDepth = 0;
+let crossTabChannel = null;
 
 if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
     window.addEventListener('storage', (e) => {
@@ -49,6 +50,30 @@ if (typeof window !== 'undefined' && typeof window.addEventListener === 'functio
         if (selfDispatchDepth > 0) return;
         invalidateReadCache(e?.detail?.key || null);
     });
+    if (typeof BroadcastChannel === 'function') {
+        try {
+            crossTabChannel = new BroadcastChannel('bodega_storage_sync_v1');
+            crossTabChannel.onmessage = (event) => {
+                const key = event?.data?.key;
+                if (!key) return;
+                invalidateReadCache(key);
+                try {
+                    window.dispatchEvent(new CustomEvent('app_storage_update', {
+                        detail: { key, source: 'cross-tab' },
+                    }));
+                } catch { /* ignore */ }
+            };
+        } catch {
+            crossTabChannel = null;
+        }
+    }
+}
+
+function broadcastCrossTabUpdate(key) {
+    if (!crossTabChannel || !CACHEABLE_UI_KEYS.has(key)) return;
+    try {
+        crossTabChannel.postMessage({ key, ts: Date.now() });
+    } catch { /* ignore */ }
 }
 
 /**
@@ -81,16 +106,23 @@ export const storageService = {
             return inFlightReads.get(key).then((val) =>
                 val === null || val === undefined ? defaultValue : cloneShallowForCaller(val));
         }
-        const pending = localStore.getItem(key, null, { tolerant: true })
+        let pending;
+        pending = localStore.getItem(key, null, { tolerant: true })
             .then((val) => {
-                inFlightReads.delete(key);
-                if (val !== null && val !== undefined) {
-                    uiReadCache.set(key, { value: val, ts: Date.now() });
+                // Solo poblar uiReadCache si no hubo una escritura/invalidación
+                // concurrente mientras esta lectura IDB estaba en vuelo.
+                if (inFlightReads.get(key) === pending) {
+                    inFlightReads.delete(key);
+                    if (val !== null && val !== undefined) {
+                        uiReadCache.set(key, { value: val, ts: Date.now() });
+                    }
                 }
                 return val;
             })
             .catch((err) => {
-                inFlightReads.delete(key);
+                if (inFlightReads.get(key) === pending) {
+                    inFlightReads.delete(key);
+                }
                 throw err;
             });
         inFlightReads.set(key, pending);
@@ -117,7 +149,10 @@ export const storageService = {
     removeItem(key) {
         invalidateReadCache(key);
         // No ocultar una eliminación parcial a importadores/recuperación.
-        return localStore.removeItem(key);
+        return localStore.removeItem(key).then((res) => {
+            broadcastCrossTabUpdate(key);
+            return res;
+        });
     },
 
     clearAllData() {
@@ -265,6 +300,7 @@ function notifyPersisted(key, value, sync) {
             }
         }
     } catch (error) { console.warn('[Storage] Notificación posterior al guardado falló:', error); }
+    broadcastCrossTabUpdate(key);
     if (sync) {
         try { queueCloudSync(key, value); } catch (error) {
             console.warn('[Storage] Guardado local confirmado; cola cloud no disponible:', error);
