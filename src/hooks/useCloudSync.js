@@ -249,15 +249,24 @@ const originalSetItem = localStorage.setItem.bind(localStorage);
 
 // Keys pesadas (arrays grandes con imágenes) usan debounce más largo para agrupar ediciones
 const HEAVY_KEYS = ['bodega_products_v1', 'bodega_customers_v1', 'abasto_audit_log_v1'];
+// Documentos multi-MB en Postgres (TOAST JSONB): agrupar ráfagas ordinarias de
+// ventas/kardex (6 s) reduce drásticamente el Disk IO y CPU; el cierre de caja
+// usa `pushCriticalCloudSync` y sigue siendo inmediato.
+const HEAVY_IO_KEYS = ['bodega_sales_v1', 'bodega_kardex_v1', 'bodega_inventory_operations_v1'];
 const DEBOUNCE_LIGHT_MS = 300;
 const DEBOUNCE_HEAVY_MS = 2000;
+const DEBOUNCE_HEAVY_IO_MS = 6000;
 
 function _debouncePush(key, value) {
     periodicCleanKeys.delete(key);
     if (pendingPush[key]) clearTimeout(pendingPush[key]);
     const deviceId = _currentDeviceId || localStorage.getItem('dj_device_id');
     const generation = cloudSyncGeneration;
-    const delay = HEAVY_KEYS.includes(key) ? DEBOUNCE_HEAVY_MS : DEBOUNCE_LIGHT_MS;
+    const delay = HEAVY_IO_KEYS.includes(key)
+        ? DEBOUNCE_HEAVY_IO_MS
+        : HEAVY_KEYS.includes(key)
+            ? DEBOUNCE_HEAVY_MS
+            : DEBOUNCE_LIGHT_MS;
     pendingPush[key] = setTimeout(async () => {
         delete pendingPush[key];
         if (!isCurrentPosIdentity(deviceId, generation)) return;

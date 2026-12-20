@@ -36,6 +36,10 @@ const MONITOR_RETRY_MAX_MS = 2 * 60 * 1000;
 const MONITOR_RATE_RETRY_INTERVAL_MS = 60 * 1000;
 // Enfriamiento mínimo entre pulls disparados por la señal liviana de cierre (Fase 2B).
 const CLOSE_SIGNAL_COOLDOWN_MS = 30 * 1000;
+// Enfriamiento mínimo + jitter entre pulls disparados por truncado 413 de Realtime
+// (evita estampidas simultáneas de múltiples monitores descargando >7 MB por cada venta).
+const OVERSIZE_PULL_COOLDOWN_MS = 25 * 1000;
+const OVERSIZE_PULL_JITTER_MS = 5 * 1000;
 
 const MONITOR_DOC_IDS = [
     'bodega_products_v1',
@@ -94,6 +98,7 @@ export function useMonitorSync(pairedDeviceId) {
     const pullCursorRef = useRef(null);
     const lastHealthyPullAtRef = useRef(0);
     const oversizePullTimerRef = useRef(null);
+    const lastOversizePullAtRef = useRef(0);
     const lifecycleRef = useRef(0);
     const fullPullRequestedRef = useRef(0);
     const fullPullCompletedRef = useRef(0);
@@ -592,15 +597,21 @@ export function useMonitorSync(pairedDeviceId) {
                         const doc = payload?.new;
 
                         if (!doc || !doc.doc_id || !doc.data) {
-                            console.warn('[useMonitorSync] Evento de Realtime sin cuerpo (posible 413). Forzando pull completo.', payload?.errors);
+                            console.warn('[useMonitorSync] Evento de Realtime sin cuerpo (posible 413). Programando pull con cooldown.', payload?.errors);
                             // En segundo plano nadie mira: no bajar el documento
                             // pesado ahora; al volver a primer plano se hace catch-up.
                             if (hiddenRef.current) return;
                             if (!oversizePullTimerRef.current) {
+                                const elapsed = Date.now() - lastOversizePullAtRef.current;
+                                const remainingCooldown = Math.max(0, OVERSIZE_PULL_COOLDOWN_MS - elapsed);
+                                const jitter = Math.floor(Math.random() * OVERSIZE_PULL_JITTER_MS);
+                                const delayMs = Math.max(3000, remainingCooldown) + jitter;
                                 oversizePullTimerRef.current = setTimeout(() => {
                                     oversizePullTimerRef.current = null;
+                                    if (!isCurrent() || hiddenRef.current) return;
+                                    lastOversizePullAtRef.current = Date.now();
                                     initMonitorRef.current?.(true);
-                                }, 3000);
+                                }, delayMs);
                             }
                             return;
                         }
