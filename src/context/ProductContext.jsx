@@ -131,6 +131,7 @@ export function ProductProvider({ children, rates }) {
 
     // Guard ref: prevents infinite loop when auto-save fires app_storage_update
     const savingRef = useRef(false);
+    const activeSaveCountRef = useRef(0);
     const selfWritingProductsRef = useRef(false);
     const skipNextProductsAutoSaveRef = useRef(false);
     const lastCategoriesRef = useRef(categories);
@@ -415,7 +416,7 @@ export function ProductProvider({ children, rates }) {
             const savedProducts = await storageService.getItem('bodega_products_v1', []);
             const savedCategories = await storageService.getItem('my_categories_v1', BODEGA_CATEGORIES);
             if (isMounted) {
-                setProducts(savedProducts);
+                hydrateProducts(savedProducts);
                 setCategories(savedCategories);
                 setIsLoadingProducts(false);
             }
@@ -471,6 +472,7 @@ export function ProductProvider({ children, rates }) {
 
         if (!hasMountedRef.current) {
             hasMountedRef.current = true;
+            skipNextProductsAutoSaveRef.current = false;
             lastCategoriesRef.current = categories;
             knownProductIdsRef.current = new Set(products.map(p => p?.id).filter(Boolean));
             return;
@@ -484,6 +486,20 @@ export function ProductProvider({ children, rates }) {
         if (skipNextProductsAutoSaveRef.current && !categoriesChanged) {
             skipNextProductsAutoSaveRef.current = false;
             knownProductIdsRef.current = new Set(products.map(p => p?.id).filter(Boolean));
+            if (activeSaveCountRef.current === 0) {
+                savingRef.current = false;
+                if (pendingStorageRefreshRef.current) {
+                    pendingStorageRefreshRef.current = false;
+                    storageService.getItem('bodega_products_v1', []).then(fresh => {
+                        if (fresh && Array.isArray(fresh)) {
+                            const sanitized = sanitizeProducts(fresh);
+                            if (JSON.stringify(sanitized) !== JSON.stringify(rawProductsRef.current)) {
+                                hydrateProducts(sanitized);
+                            }
+                        }
+                    }).catch(error => console.error('[Products] No se pudo refrescar el catálogo:', error));
+                }
+            }
             return;
         }
         skipNextProductsAutoSaveRef.current = false;
@@ -491,18 +507,20 @@ export function ProductProvider({ children, rates }) {
         // Capturar qué IDs ya conocía React ANTES de este cambio para detectar
         // productos eliminados remotamente en IndexedDB y no resucitarlos.
         const previouslyKnownIds = new Set(knownProductIdsRef.current);
-        const knownIdsAtSchedule = new Set(previouslyKnownIds);
         for (const p of products) {
             if (p?.id) {
                 knownProductIdsRef.current.add(p.id);
-                knownIdsAtSchedule.add(p.id);
             }
         }
 
         // Setear el guard ANTES de agendar el timeout (HOOK-018).
         savingRef.current = true;
+        let timerFired = false;
 
         const timer = setTimeout(() => {
+            timerFired = true;
+            activeSaveCountRef.current += 1;
+            let savedProductsSnapshot = null;
             const savePromises = [];
             // El stock se persiste exclusivamente por inventoryOperationService.
             // Releerlo bajo el mismo lock evita que un auto-save de atributos
@@ -554,14 +572,18 @@ export function ProductProvider({ children, rates }) {
                         }
                         productsForSave.push(merged);
                     }
-                    // Preservar productos insertados concurrentemente en IndexedDB (ej.
-                    // `add` remoto del Supervisor) que esta clausura nunca conoció; los
-                    // borrados locales sí estaban en `knownIdsAtSchedule` y se respetan.
+                    // Preservar SIEMPRE todo producto presente en IndexedDB que falte en esta
+                    // clausura de memoria React. Todo borrado real (ProductsView.confirmDelete,
+                    // `delete` remoto del Supervisor, vaciado de catálogo) elimina primero de
+                    // IndexedDB bajo `pos_write_lock`; inferir borrados desde React destruía
+                    // altas remotas (`add`) cuando cualquier `setProducts` stale o segunda
+                    // pestaña corría después de `hydrateProducts` (CASO 22-12-2026).
                     for (const durable of durableList) {
-                        if (durable?.id && !memoryIds.has(durable.id) && !knownIdsAtSchedule.has(durable.id)) {
+                        if (durable?.id && !memoryIds.has(durable.id)) {
                             productsForSave.push(durable);
                         }
                     }
+                    savedProductsSnapshot = productsForSave;
                     selfWritingProductsRef.current = true;
                     try {
                         await storageService.setItem('bodega_products_v1', productsForSave);
@@ -587,12 +609,18 @@ export function ProductProvider({ children, rates }) {
                     showToast('No se guardaron todos los cambios del catálogo. Conserva esta pantalla y revisa el almacenamiento.', 'error');
                 }
                 setTimeout(() => {
-                    savingRef.current = false;
-                    if (pendingStorageRefreshRef.current) {
+                    activeSaveCountRef.current = Math.max(0, activeSaveCountRef.current - 1);
+                    if (activeSaveCountRef.current === 0) {
+                        savingRef.current = false;
+                    }
+                    const needsRefresh = pendingStorageRefreshRef.current;
+                    if (activeSaveCountRef.current === 0) {
                         pendingStorageRefreshRef.current = false;
-                        // No reemplazar el borrador visible por datos viejos tras
-                        // un guardado fallido. No reintentar snapshots a ciegas.
-                        if (failed.length) return;
+                    }
+                    // No reemplazar el borrador visible por datos viejos tras
+                    // un guardado fallido. No reintentar snapshots a ciegas.
+                    if (failed.length) return;
+                    if (needsRefresh) {
                         storageService.getItem('bodega_products_v1', []).then(fresh => {
                             if (fresh && Array.isArray(fresh)) {
                                 const sanitized = sanitizeProducts(fresh);
@@ -601,6 +629,11 @@ export function ProductProvider({ children, rates }) {
                                 }
                             }
                         }).catch(error => console.error('[Products] No se pudo refrescar el catálogo:', error));
+                    } else if (Array.isArray(savedProductsSnapshot)) {
+                        const sanitizedSaved = sanitizeProducts(savedProductsSnapshot);
+                        if (JSON.stringify(sanitizedSaved) !== JSON.stringify(rawProductsRef.current)) {
+                            hydrateProducts(sanitizedSaved);
+                        }
                     }
                 }, 50);
             });
@@ -608,9 +641,12 @@ export function ProductProvider({ children, rates }) {
 
         return () => {
             clearTimeout(timer);
-            // Si el efecto se re-corre antes del fire (cambio rápido de products),
-            // dejamos el guard en true — el siguiente run lo reseteará al final.
-            // No tocamos savingRef aquí: lo gestiona el callback del setTimeout.
+            // Si el timer fue cancelado antes de disparar (ej. hydrateProducts llegó
+            // dentro de la ventana de 1s) y no hay guardado en vuelo, liberar savingRef
+            // para no dejar bloqueado permanentemente handleAppStorageUpdate.
+            if (!timerFired && activeSaveCountRef.current === 0) {
+                savingRef.current = false;
+            }
         };
     }, [products, categories, isLoadingProducts]);
 
@@ -978,6 +1014,7 @@ export function ProductProvider({ children, rates }) {
     const value = useMemo(() => ({
         products,
         setProducts,
+        hydrateProducts,
         categories,
         setCategories,
         isLoadingProducts,
@@ -1016,6 +1053,7 @@ export function ProductProvider({ children, rates }) {
         resolveRateDropLocally,
     }), [
         products,
+        hydrateProducts,
         categories,
         isLoadingProducts,
         streetRate,
@@ -1056,6 +1094,7 @@ export const useProductContext = () => {
         return {
             products: [],
             setProducts: () => {},
+            hydrateProducts: () => {},
             rawProducts: [],
             categories: [],
             setCategories: () => {},

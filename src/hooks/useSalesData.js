@@ -671,13 +671,15 @@ export function useSalesData({ setCart, cartRef, setProducts, isActive }) {
     const handleReloadContent = useCallback(() => {
         if (!isActive) return;
         Promise.all([
-            storageService.getItem('bodega_products_v1', []),
             getActivePaymentMethods(),
             storageService.getItem('bodega_customers_v1', []),
             storageService.getItem(SALES_KEY, [])
-        ]).then(async ([savedProducts, methods, savedCustomers, rawSales]) => {
+        ]).then(async ([methods, savedCustomers, rawSales]) => {
             const savedSales = await sanitizeAndHealSales(rawSales);
-            setProducts(savedProducts);
+            // Leer el catálogo DESPUÉS de sanear ventas para jamás aplicar una
+            // fotografía capturada antes de un comando remoto concurrente.
+            const freshProducts = await storageService.getItem('bodega_products_v1', []);
+            setProducts(freshProducts);
             setPaymentMethods(methods);
             setCustomers(savedCustomers);
             setSalesData(savedSales);

@@ -53,7 +53,8 @@ export default function DashboardView({ rates, onRefreshRates, loadingRates, tri
     const blindModeEnabled = useAuthStore(s => s.blindModeEnabled);
     const isBlindMode = isCajero || blindModeEnabled;
     const { log: auditLog } = useAudit();
-    const { products, setProducts, isLoadingProducts, effectiveRate: bcvRate, copEnabled, copPrimary, tasaCop, rateMode } = useProductContext();
+    const { products, setProducts, hydrateProducts, isLoadingProducts, effectiveRate: bcvRate, copEnabled, copPrimary, tasaCop, rateMode } = useProductContext();
+    const syncProductsFromStorage = hydrateProducts || setProducts;
     const { loadCart } = useCart();
     
     // Auth actions
@@ -321,7 +322,7 @@ export default function DashboardView({ rates, onRefreshRates, loadingRates, tri
         try {
             const { updatedSales, updatedProducts, updatedCustomers } = await processVoidSale(sale, sales, products);
             setSales(updatedSales);
-            setProducts(updatedProducts);
+            syncProductsFromStorage(updatedProducts);
             setCustomers(updatedCustomers);
             showToast('Venta anulada con éxito', 'success');
             if (isRecyclableSale(sale)) {
@@ -708,7 +709,7 @@ export default function DashboardView({ rates, onRefreshRates, loadingRates, tri
     const handleTouchEnd = async () => {
         if (pullDistance > 60) {
             setIsRefreshing(true);
-            await refreshData(setProducts);
+            await refreshData(syncProductsFromStorage);
             setIsRefreshing(false);
         }
         setPullDistance(0);
@@ -1289,7 +1290,7 @@ export default function DashboardView({ rates, onRefreshRates, loadingRates, tri
                         isOffline={!isOnline}
                         onRefresh={async () => {
                             if (onRefreshRates) await onRefreshRates();
-                            refreshData(setProducts);
+                            refreshData(syncProductsFromStorage);
                         }}
                         toggleTheme={toggleTheme}
                         theme={theme}

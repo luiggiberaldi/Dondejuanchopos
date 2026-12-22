@@ -34,7 +34,8 @@ const RANGE_OPTIONS = [
 export default function ReportsView({ rates, triggerHaptic, onNavigate, isActive }) {
     // v1.2.0: reveal-on-scroll para header, tabs, y secciones principales.
     const revealRef = useReveal();
-    const { products, setProducts, effectiveRate: bcvRate, copEnabled, copPrimary, tasaCop } = useProductContext();
+    const { products, setProducts, hydrateProducts, effectiveRate: bcvRate, copEnabled, copPrimary, tasaCop } = useProductContext();
+    const syncProductsFromStorage = hydrateProducts || setProducts;
     const { loadCart } = useCart();
     const [allSales, setAllSales] = useState([]);
     const [activeTab, setActiveTab] = useState('metrics');
@@ -61,7 +62,7 @@ export default function ReportsView({ rates, triggerHaptic, onNavigate, isActive
         setVoidSaleTarget(null);
         try {
             const { updatedSales, updatedProducts } = await processVoidSale(sale, allSales, products);
-            setProducts(updatedProducts);
+            syncProductsFromStorage(updatedProducts);
             setAllSales(updatedSales);
             if (isRecyclableSale(sale)) {
                 setRecycleOffer(sale);

@@ -92,6 +92,14 @@ async function persistProductsSnapshot(products) {
     return products;
 }
 
+function stripMonitorProjectionKeys(product) {
+    if (!product || typeof product !== 'object') return product;
+    const cleaned = { ...product };
+    for (const k of Object.keys(cleaned)) {
+        if (k.startsWith('_')) delete cleaned[k];
+    }
+    return cleaned;
+}
 // Los 3 códigos que deben ser únicos en todo el inventario (lógica de formatos)
 const BARCODE_FIELDS = ['barcode', 'boxBarcode', 'halfBoxBarcode'];
 
@@ -326,7 +334,7 @@ export async function applyInventoryCommand(payload) {
                 normalized.updatedByRole = commandActor(resolvedPayload).rol;
                 normalized.lastOperationId = resolvedPayload.operationId || null;
 
-                byId.set(pId, { ...existingProd, ...normalized });
+                byId.set(pId, stripMonitorProjectionKeys({ ...existingProd, ...normalized }));
                 appliedCount++;
             }
 
@@ -555,7 +563,7 @@ export async function applyInventoryCommand(payload) {
             normalized.lastOperationId = resolvedPayload.operationId || null;
             const conflict = findBarcodeConflict(normalized, products, productId);
             if (conflict) return { success: false, error: conflict };
-            const updated = products.map(p => p.id === productId ? { ...existing, ...normalized } : p);
+            const updated = products.map(p => p.id === productId ? stripMonitorProjectionKeys({ ...existing, ...normalized }) : p);
             await persistProductsSnapshot(updated);
             const result = {
                 success: true,

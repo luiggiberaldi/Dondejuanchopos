@@ -129,7 +129,40 @@ it('producto legado sin updatedAt en memoria NO revierte un edit remoto con upda
     expect(written.lastOperationId).toBe('a35e4e78');
 });
 
-it('autoguardado con clausura stale NO borra un producto recién agregado remotamente, pero SÍ respeta borrados locales', async () => {
+it('CASO 22-12-2026 (Lata solera grande): un setProducts con lista vieja tras el alta remota NO borra el producto de IndexedDB', async () => {
+    const P1 = { ...structuredClone(STALE), id: 'p1', name: 'Zulia' };
+    const ADDED = {
+        id: 'solera-grande', name: 'Lata solera grande', stock: 48, priceUsd: 1.67453,
+        createdAt: '2026-12-22T18:08:41.000Z', updatedAt: '2026-12-22T18:08:41.000Z',
+        createdBy: 'SUPERVISOR_REMOTO', lastOperationId: 'b1705072',
+    };
+    durable = [structuredClone(P1)];
+    await mount();
+    m.write.mockClear();
+
+    // 1) El comando `add` del Supervisor persiste en IndexedDB y la caja hidrata la memoria.
+    durable = [structuredClone(P1), structuredClone(ADDED)];
+    await act(async () => {
+        window.dispatchEvent(new CustomEvent('supervisor_inventory_applied', {
+            detail: { action: 'add', productName: ADDED.name, updatedProducts: structuredClone(durable) },
+        }));
+    });
+    await act(async () => { await vi.advanceTimersByTimeAsync(50); });
+
+    // 2) Una recarga de pantalla (useSalesData/checkout) entrega una lectura tomada ANTES del alta.
+    await act(async () => { m.context.setProducts([structuredClone(P1)]); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(1100); });
+
+    const writes = m.write.mock.calls.filter(([key]) => key === 'bodega_products_v1');
+    for (const [, value] of writes) {
+        expect(value.map(p => p.id)).toContain('solera-grande');
+    }
+    // La memoria vuelve a mostrar el producto (la caja lo puede vender sin recargar).
+    await act(async () => { await vi.advanceTimersByTimeAsync(200); });
+    expect(m.context.products.map(p => p.id)).toContain('solera-grande');
+});
+
+it('autoguardado con clausura stale NO borra un producto recién agregado remotamente, y un borrado local (ya escrito en IndexedDB) se respeta', async () => {
     const EXISTING = { ...structuredClone(STALE), id: 'p1', name: 'Zulia' };
     const SECOND = { ...structuredClone(STALE), id: 'p2', name: 'Polar' };
     const REMOTE_ADDED = {
@@ -147,7 +180,9 @@ it('autoguardado con clausura stale NO borra un producto recién agregado remota
     await mount();
 
     // Un comando remoto `add` inserta `belvita-1` en IndexedDB mientras la PC borra `p2` localmente.
-    durable = [structuredClone(EXISTING), structuredClone(SECOND), structuredClone(REMOTE_ADDED)];
+    // Todo borrado local real (ProductsView.confirmDelete) escribe IndexedDB bajo pos_write_lock,
+    // por eso `p2` ya no está en durable; el autoguardado jamás infiere borrados desde la memoria.
+    durable = [structuredClone(EXISTING), structuredClone(REMOTE_ADDED)];
     await act(async () => { m.context.setProducts([structuredClone(EXISTING)]); });
     await act(async () => { await vi.advanceTimersByTimeAsync(1100); });
 
@@ -221,4 +256,35 @@ it('hidratación por supervisor_inventory_applied o app_storage_update NO dispar
     expect(m.context.products.map(p => p.id)).toEqual(['p1', 'p3']);
     const productWrites = m.write.mock.calls.filter(([key]) => key === 'bodega_products_v1');
     expect(productWrites.length).toBe(0);
+});
+
+it('cancelar un debounce de setProducts con hydrateProducts (<1s) NO deja savingRef bloqueado permanentemente', async () => {
+    const P1 = { ...structuredClone(STALE), id: 'p1', name: 'Zulia' };
+    const P2 = { id: 'p2', name: 'Polar', stock: 12, priceUsd: 1.0 };
+    const P3 = { id: 'p3', name: 'Lata solera grande', stock: 48, priceUsd: 1.67453 };
+    durable = [structuredClone(P1)];
+    await mount();
+    m.write.mockClear();
+
+    // 1) setProducts agenda un autoguardado (savingRef = true), pero antes de 1s llega hydrateProducts.
+    await act(async () => { m.context.setProducts([{ ...structuredClone(P1), name: 'Cambio Cancelado' }]); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(200); });
+    durable = [structuredClone(P1), structuredClone(P2)];
+    await act(async () => {
+        window.dispatchEvent(new CustomEvent('supervisor_inventory_applied', {
+            detail: { action: 'add', productName: P2.name, updatedProducts: structuredClone(durable) },
+        }));
+    });
+    await act(async () => { await vi.advanceTimersByTimeAsync(1200); });
+
+    // 2) Más tarde llega un app_storage_update (ej. BroadcastChannel cross-tab): debe procesarse sin quedar bloqueado.
+    durable = [structuredClone(P1), structuredClone(P2), structuredClone(P3)];
+    await act(async () => {
+        window.dispatchEvent(new CustomEvent('app_storage_update', {
+            detail: { key: 'bodega_products_v1', source: 'cross-tab' },
+        }));
+    });
+    await act(async () => { await vi.advanceTimersByTimeAsync(200); });
+
+    expect(m.context.products.map(p => p.id)).toEqual(['p1', 'p2', 'p3']);
 });

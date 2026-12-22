@@ -48,7 +48,7 @@ export const ProductsView = ({ rates, triggerHaptic }) => {
 
     // ─── STATE DEL HOOK ─────────────────────────────────────
     const {
-        products, setProducts,
+        products, setProducts, hydrateProducts,
         categories, setCategories,
         isLoadingProducts,
         streetRate, setStreetRate,
@@ -61,6 +61,7 @@ export const ProductsView = ({ rates, triggerHaptic }) => {
         adjustStock: baseAdjustStock
     } = useProductContext();
     const isCajero = useAuthStore(s => s.usuarioActivo?.rol === 'CAJERO');
+    const syncProductsFromStorage = hydrateProducts || setProducts;
     const { log: auditLog } = useAudit();
 
     // ─── FUNCIONES DE COMBOS VIRTUALES ────────────────────────
@@ -80,7 +81,7 @@ export const ProductsView = ({ rates, triggerHaptic }) => {
                 await storageService.setItem('bodega_products_v1', next);
                 return next;
             });
-            setProducts(updatedProducts);
+            syncProductsFromStorage(updatedProducts);
             showToast('Categoría actualizada', 'success');
             triggerHaptic && triggerHaptic();
         } catch (error) {
@@ -115,7 +116,7 @@ export const ProductsView = ({ rates, triggerHaptic }) => {
             return nextProducts;
         });
 
-        setProducts(updatedProducts);
+        syncProductsFromStorage(updatedProducts);
         setIsComboModalOpen(false);
         setEditingCombo(null);
     };
@@ -205,7 +206,7 @@ export const ProductsView = ({ rates, triggerHaptic }) => {
                         await storageService.setItem('bodega_products_v1', next);
                         return next;
                     });
-                    if (!cancelled) setProducts(merged);
+                    if (!cancelled) syncProductsFromStorage(merged);
                 });
 
                 if (res.failed === 0) {
@@ -651,7 +652,7 @@ export const ProductsView = ({ rates, triggerHaptic }) => {
             return inventoryResult.updatedProducts || updatedProducts;
         });
 
-        setProducts(updatedProducts);
+        syncProductsFromStorage(updatedProducts);
         auditLog(
             'INVENTARIO',
             editingId ? 'PRODUCTO_EDITADO' : 'PRODUCTO_CREADO',
@@ -710,7 +711,7 @@ export const ProductsView = ({ rates, triggerHaptic }) => {
                 return filtered;
             });
             auditLog('INVENTARIO', 'PRODUCTO_ELIMINADO', `Producto "${p?.name || '?'}" eliminado`);
-            setProducts(nextProducts);
+            syncProductsFromStorage(nextProducts);
         } catch (error) {
             console.error('[ProductsView] No se pudo eliminar producto:', error);
             showToast(error?.message || 'No se pudo eliminar el producto', 'error');
@@ -1291,7 +1292,7 @@ export const ProductsView = ({ rates, triggerHaptic }) => {
                 isOpen={isBulkPriceOpen}
                 onClose={() => setIsBulkPriceOpen(false)}
                 products={products}
-                setProducts={setProducts}
+                setProducts={syncProductsFromStorage}
                 categories={categories}
                 activeCategory={activeCategory}
                 effectiveRate={effectiveRate}
@@ -1308,7 +1309,7 @@ export const ProductsView = ({ rates, triggerHaptic }) => {
                 products={products}
                 categories={categories}
                 adjustStock={adjustStock}
-                setProducts={setProducts}
+                setProducts={syncProductsFromStorage}
                 triggerHaptic={triggerHaptic}
             />
 

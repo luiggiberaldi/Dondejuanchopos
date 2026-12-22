@@ -63,7 +63,8 @@ export default function SalesView({
     const { notifyLowStock, notifySaleComplete } = useNotifications();
 
     // ── Global Context ──────────────────────────────────────
-    const { products, setProducts, isLoadingProducts, rateMode, setRateMode, useAutoRate, setUseAutoRate, customRate, setCustomRate, effectiveRate, rates, copEnabled, copPrimary, tasaCop, autoCopEnabled, setAutoCopEnabled, tasaCopManual, setTasaCopManual, categories, checkoutMode, setCheckoutMode, bsRoundingStep } = useProductContext();
+    const { products, setProducts, hydrateProducts, isLoadingProducts, rateMode, setRateMode, useAutoRate, setUseAutoRate, customRate, setCustomRate, effectiveRate, rates, copEnabled, copPrimary, tasaCop, autoCopEnabled, setAutoCopEnabled, tasaCopManual, setTasaCopManual, categories, checkoutMode, setCheckoutMode, bsRoundingStep } = useProductContext();
+    const syncProductsFromStorage = hydrateProducts || setProducts;
 
 
 
@@ -146,7 +147,7 @@ export default function SalesView({
         isLoadingLocal,
         salesData, setSalesData,
         todayAperturaData, setTodayAperturaData,
-    } = useSalesData({ setCart, cartRef, setProducts, isActive });
+    } = useSalesData({ setCart, cartRef, setProducts: syncProductsFromStorage, isActive });
 
     const isLoading = isLoadingProducts || isLoadingLocal;
 
@@ -654,7 +655,7 @@ export default function SalesView({
     // ── Checkout Flow Hook ──────────────────────────
     const { handleCheckout, handleCreateCustomer, handleSaveApertura } = useCheckoutFlow({
         cart, cartTotalUsd, cartTotalBs, cartSubtotalUsd,
-        selectedCustomerId, customers, setCustomers, products, setProducts,
+        selectedCustomerId, customers, setCustomers, products, setProducts: syncProductsFromStorage,
         effectiveRate, tasaCop, copEnabled, discountData, useAutoRate, bcvRate: rates?.bcv?.price || effectiveRate, bsRoundingStep,
         setSalesData, setShowReceipt, setShowCheckout, setSelectedCustomerId,
         setCart, setCartSelectedIndex, setShowConfetti, setTodayAperturaData, setIsAperturaOpen,

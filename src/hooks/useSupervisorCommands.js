@@ -271,6 +271,39 @@ export function useSupervisorCommands(deviceId) {
         // Set en memoria sembrado desde localStorage (sobrevive recargas)
         const appliedIds = new Set(loadAppliedIds());
         let disposed = false;
+        let reloadBroadcastChannel = null;
+
+        const triggerLocalReload = () => {
+            setTimeout(() => {
+                if (typeof window !== 'undefined' && window.location?.reload) {
+                    window.location.reload();
+                }
+            }, 600);
+        };
+
+        if (typeof BroadcastChannel === 'function') {
+            try {
+                reloadBroadcastChannel = new BroadcastChannel('dj_supervisor_control_v1');
+                reloadBroadcastChannel.onmessage = (event) => {
+                    if (event?.data?.type === 'force_reload' && event?.data?.deviceId === deviceId) {
+                        triggerLocalReload();
+                    }
+                };
+            } catch {
+                reloadBroadcastChannel = null;
+            }
+        }
+        const handleCrossTabReloadStorage = (event) => {
+            if (event?.key === 'dj_force_reload_signal' && event.newValue) {
+                try {
+                    const parsed = JSON.parse(event.newValue);
+                    if (parsed?.deviceId === deviceId) triggerLocalReload();
+                } catch { /* ignore */ }
+            }
+        };
+        if (typeof window !== 'undefined') {
+            window.addEventListener('storage', handleCrossTabReloadStorage);
+        }
 
         const processCommand = async (command) => {
             if (!command || command.status !== 'pending') return;
@@ -299,6 +332,12 @@ export function useSupervisorCommands(deviceId) {
                 console.warn('[SupervisorCommands] Gate de instancia no disponible (fail-open):', gateErr?.message || gateErr);
             }
             if (appliedIds.has(command.id)) return; // dedup: catch-up + realtime
+            // Re-verificar localStorage en vivo: si hay otra pestaña abierta en el
+            // mismo navegador y ya aplicó el comando, no volver a ejecutarlo aquí.
+            if (loadAppliedIds().includes(command.id)) {
+                appliedIds.add(command.id);
+                return;
+            }
             if (_processingCommandIds.has(command.id)) return;
             _processingCommandIds.add(command.id);
 
@@ -418,11 +457,16 @@ export function useSupervisorCommands(deviceId) {
                             showToast(command.payload?.reason || 'Actualizando y reiniciando caja...', 'info');
                         } catch { /* best-effort */ }
 
-                        setTimeout(() => {
-                            if (typeof window !== 'undefined' && window.location?.reload) {
-                                window.location.reload();
-                            }
-                        }, 600);
+                        // Notificar a todas las demás pestañas abiertas del mismo POS para que
+                        // ninguna pestaña en segundo plano quede corriendo un bundle viejo.
+                        try {
+                            reloadBroadcastChannel?.postMessage({ type: 'force_reload', deviceId, ts: Date.now() });
+                        } catch { /* ignore */ }
+                        try {
+                            localStorage.setItem('dj_force_reload_signal', JSON.stringify({ deviceId, cmdId: command.id, ts: Date.now() }));
+                        } catch { /* ignore */ }
+
+                        triggerLocalReload();
                     } catch (err) {
                         appliedIds.delete(command.id);
                         unmarkApplied(command.id);
@@ -1299,8 +1343,6 @@ export function useSupervisorCommands(deviceId) {
                 }
             } else if (command.command_type === 'force_daily_close') {
                 try {
-                    appliedIds.add(command.id);
-                    markApplied(command.id);
                     const { storageService } = await import('../utils/storageService');
                     const { pushCloudSync } = await import('./useCloudSync');
                     const { withLock } = await import('../utils/withLock');
@@ -1372,6 +1414,8 @@ export function useSupervisorCommands(deviceId) {
                     const activeDeviceId = deviceId || localStorage.getItem('dj_device_id');
 
                     if (result?.alreadyApplied) {
+                        appliedIds.add(command.id);
+                        markApplied(command.id);
                         if (activeDeviceId && result.registroCierre) {
                             enqueuePendingCloseSignal({ deviceId: activeDeviceId, registroCierre: result.registroCierre });
                         }
@@ -1388,6 +1432,8 @@ export function useSupervisorCommands(deviceId) {
                         return;
                     }
 
+                    appliedIds.add(command.id);
+                    markApplied(command.id);
                     if (activeDeviceId && result?.registroCierre) {
                         enqueuePendingCloseSignal({ deviceId: activeDeviceId, registroCierre: result.registroCierre });
                     }
@@ -1402,8 +1448,6 @@ export function useSupervisorCommands(deviceId) {
                 }
             } else if (command.command_type === 'reopen_shift') {
                 try {
-                    appliedIds.add(command.id);
-                    markApplied(command.id);
                     const { storageService } = await import('../utils/storageService');
                     const { pushCloudSync } = await import('./useCloudSync');
                     const { withLock } = await import('../utils/withLock');
@@ -1460,6 +1504,8 @@ export function useSupervisorCommands(deviceId) {
                         return;
                     }
 
+                    appliedIds.add(command.id);
+                    markApplied(command.id);
                     await pushCloudSync('bodega_sales_v1', result.reopenedSales, true).catch(() => {});
                     await pushCloudSync('bodega_sales_mirror_v1', result.reopenedSales, true).catch(() => {});
                     await updateCommandStatus(command.id, 'applied');
@@ -1691,13 +1737,15 @@ export function useSupervisorCommands(deviceId) {
             // Tipos desconocidos: se ignoran (comportamiento histórico)
         };
 
-        // Cola FIFO por dispositivo: garantiza que comandos recibidos por Realtime
-        // (ej. `add` con subida de imagen seguido de `adjust_stock`) se ejecuten en orden.
+        // Cola FIFO por dispositivo + cerrojo multi-pestaña (navigator.locks):
+        // garantiza que comandos recibidos por Realtime en múltiples pestañas
+        // abiertas del mismo POS se serialicen y jamás se ejecuten por duplicado.
         let commandQueueTail = Promise.resolve();
         const processCommandOnce = (command) => {
             const run = async () => {
                 try {
-                    return await processCommand(command);
+                    const { withLock } = await import('../utils/withLock');
+                    return await withLock(`supervisor_cmd_exec_${deviceId}`, () => processCommand(command));
                 } finally {
                     if (command?.id) _processingCommandIds.delete(command.id);
                 }
@@ -1814,6 +1862,8 @@ export function useSupervisorCommands(deviceId) {
             _activeSubscriberDevices.delete(subscriberKey);
             clearInterval(intervalId);
             window.removeEventListener('online', handleOnline);
+            window.removeEventListener('storage', handleCrossTabReloadStorage);
+            try { reloadBroadcastChannel?.close(); } catch { /* ignore */ }
             document.removeEventListener('visibilitychange', handleVisibility);
             window.removeEventListener('pagehide', handleUnload);
             window.removeEventListener('beforeunload', handleUnload);
