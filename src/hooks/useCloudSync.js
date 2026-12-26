@@ -1396,10 +1396,10 @@ export function useCloudSync(deviceId) {
             nextPresenceAt = Date.now() + effectiveDelay;
             presenceTimer = setTimeout(() => {
                 presenceTimer = null;
-                pingPosPresence();
+                pingPosPresence(true);
             }, effectiveDelay);
         };
-        const pingPosPresence = async () => {
+        const pingPosPresence = async (fromTimer = false) => {
             if (!deviceId) return;
             // FASE 4: estar offline ya no mata la cadena — se reprograma (piso 30 s)
             // y se espera al próximo tick SIN hacer fetch; `schedulePresence` ya
@@ -1408,7 +1408,13 @@ export function useCloudSync(deviceId) {
                 schedulePresence(30000);
                 return;
             }
-            if (!isCurrent() || presenceController || Date.now() < nextPresenceAt) return;
+            if (!isCurrent() || presenceController) return;
+            if (!fromTimer && Date.now() < nextPresenceAt) {
+                if (presenceTimer === null) {
+                    schedulePresence(Math.min(PRESENCE_INTERVAL_MS, Math.max(100, nextPresenceAt - Date.now())));
+                }
+                return;
+            }
             if (presenceTimer !== null) clearTimeout(presenceTimer);
             presenceTimer = null;
             const controller = new AbortController();
@@ -1498,6 +1504,9 @@ export function useCloudSync(deviceId) {
             presenceTimer = null;
             presenceController?.abort();
             reportPresence('unverified', 'offline', 0);
+            // FASE 4: mantener viva la cadena incluso si `offline` llega sin petición
+            // en vuelo y luego Windows/Chrome no emite el evento `online` al reconectar.
+            schedulePresence(30000);
         };
         const handlePresenceVisibility = () => {
             if (document.visibilityState === 'visible') pingPosPresence();

@@ -144,6 +144,24 @@ describe('Presencia POS: fallo de transporte independiente del cobro', () => {
         vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(true);
         await event('online'); await event('online'); expect(heartbeatCalls()).toHaveLength(2);
     });
+    it('recupera presencia automáticamente tras offline aunque el navegador no dispare evento online', async () => {
+        await mount(); expect(heartbeatCalls()).toHaveLength(1);
+        vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false);
+        await event('offline');
+        await tick(60000); expect(heartbeatCalls()).toHaveLength(1);
+        vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(true);
+        // Sin disparar `window.dispatchEvent(new Event('online'))`
+        await tick(30000); expect(heartbeatCalls()).toHaveLength(2);
+        await tick(60000); expect(heartbeatCalls()).toHaveLength(3);
+    });
+    it('no muere la cadena de presencia si el reloj del sistema retrocede antes del timer', async () => {
+        await mount(); expect(heartbeatCalls()).toHaveLength(1);
+        // Simular retroceso de reloj (NTP / timer temprano) justo antes del vencimiento
+        const realNow = Date.now;
+        vi.spyOn(Date, 'now').mockImplementation(() => realNow() - 5000);
+        await tick(60000);
+        expect(heartbeatCalls()).toHaveLength(2);
+    });
     it('la inicialización tardía no reabre la sincronización después de desmontarse', async () => {
         let finish; m.session.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
         await mount(); await act(async () => root.unmount()); root = null;
